@@ -280,6 +280,7 @@ def battle_features(battle: AbstractBattle | None) -> np.ndarray:
         known_ids = {m.id for m in battle.available_moves}
         fe += [float(m is not None and m.id in known_ids)
                for m in (our_active_moves + [None] * 4)[:4]]
+    fe += action_slot_features(battle, own, our_active, our_active_moves, foe_active)
     arr = np.asarray(fe, dtype=np.float32)
     if arr.shape != (N_FEATURES,):
         raise AssertionError(f"Observation shape {arr.shape}, expected ({N_FEATURES},)")
@@ -288,7 +289,168 @@ def battle_features(battle: AbstractBattle | None) -> np.ndarray:
     return arr
 
 
+BOOST_STAT_KEYS = ("atk", "def", "spa", "spd", "spe")
+
+
+def boost_multiplier(stage: int) -> float:
+    return (2 + stage) / 2 if stage >= 0 else 2 / (2 - stage)
+
+
+def estimated_stat(mon, key: str, *, owned: bool) -> float:
+    """Our real stat, or a public-information estimate for an opponent.
+
+    Opponent spreads are hidden, so their stats are estimated from public base
+    stats with 31 IVs, 84 EVs and a neutral nature: a deliberately generic
+    guess, not their real spread.
+    """
+    level = mon.level or 100
+    if owned:
+        max_hp = getattr(mon, "max_hp", None)
+        if key == "hp" and max_hp:
+            return float(max_hp)
+        value = (mon.stats or {}).get(key)
+        if value:
+            return float(value)
+    base = (mon.base_stats or {}).get(key) or 80
+    core = (2 * base + 31 + 21) * level // 100
+    return float(core + level + 10 if key == "hp" else core + 5)
+
+
+def effective_stat(mon, key: str, *, owned: bool) -> float:
+    value = estimated_stat(mon, key, owned=owned)
+    if key in BOOST_STAT_KEYS:
+        value *= boost_multiplier(int((mon.boosts or {}).get(key, 0)))
+    if key == "spe" and enum_name(mon.status) == "PAR":
+        value *= 0.5
+    return value
+
+
+def estimated_damage(move, attacker, defender, *, attacker_owned: bool) -> float:
+    """Rough expected damage as a fraction of the defender's MAX HP.
+
+    Simplified Gen 9 formula: level, base power, attacking/defending stats with
+    boosts, STAB, type effectiveness, Levitate, burn, Life Orb, accuracy, an
+    average damage roll and multi-hit count. Not an exact calculator; it only
+    uses information visible to the attacking side's controller.
+    """
+    if move is None or attacker is None or defender is None:
+        return 0.0
+    category = enum_name(move.category)
+    base_power = float(move.base_power or 0)
+    if category == "STATUS" or base_power <= 0:
+        return 0.0
+    effectiveness = _type_effectiveness(move.type, defender)
+    if effectiveness <= 0:
+        return 0.0
+    physical = category == "PHYSICAL"
+    attack_key = "def" if move.id == "bodypress" else ("atk" if physical else "spa")
+    defense_key = "def" if physical else "spd"
+    attack = effective_stat(attacker, attack_key, owned=attacker_owned)
+    defense = max(effective_stat(defender, defense_key, owned=not attacker_owned), 1.0)
+    level = attacker.level or 100
+    damage = ((2 * level / 5 + 2) * base_power * attack / defense) / 50 + 2
+    if move.type in (attacker.type_1, attacker.type_2):
+        damage *= 1.5
+    damage *= effectiveness
+    if physical and enum_name(attacker.status) == "BRN":
+        damage *= 0.5
+    if sid(getattr(attacker, "item", None)) == "lifeorb":
+        damage *= 1.3
+    accuracy = move.accuracy if isinstance(move.accuracy, (int, float)) else 1.0
+    damage *= 0.925 * float(getattr(move, "expected_hits", 1) or 1) * min(float(accuracy), 1.0)
+    return damage / max(estimated_stat(defender, "hp", owned=not attacker_owned), 1.0)
+
+
+def _type_effectiveness(attack_type, defender) -> float:
+    try:
+        multiplier = float(defender.damage_multiplier(attack_type))
+    except (ValueError, KeyError, AttributeError):
+        return 1.0
+    if enum_name(attack_type) == "GROUND" and sid(getattr(defender, "ability", None)) == "levitate":
+        return 0.0
+    return multiplier
+
+
+def foe_threat(foe, target) -> float:
+    """Foe's strongest attack vs our `target`, as a fraction of target's max HP.
+
+    Uses the foe's revealed attacking moves when it has shown any; otherwise
+    assumes an 80-base-power STAB attack of each of its types, from its
+    stronger attacking stat. Public information only.
+    """
+    if foe is None or target is None:
+        return 0.0
+    moves = list(foe.moves.values())
+    if any(enum_name(m.category) != "STATUS" for m in moves):
+        return max(estimated_damage(m, foe, target, attacker_owned=False) for m in moves)
+    base = foe.base_stats or {}
+    physical = base.get("atk", 0) >= base.get("spa", 0)
+    attack = effective_stat(foe, "atk" if physical else "spa", owned=False)
+    defense = max(effective_stat(target, "def" if physical else "spd", owned=True), 1.0)
+    level = foe.level or 100
+    raw = ((2 * level / 5 + 2) * 80 * attack / defense) / 50 + 2
+    best = max((_type_effectiveness(t, target) for t in (foe.type_1, foe.type_2)
+                if t is not None), default=1.0)
+    return raw * 1.5 * best * 0.925 / max(estimated_stat(target, "hp", owned=True), 1.0)
+
+
+def action_slot_features(battle, own, our_active, our_active_moves, foe_active) -> list[float]:
+    """Per-action feature groups, laid out exactly like the actions they describe.
+
+    Four move groups (actions 6..9), each: the move descriptor, estimated damage
+    to the foe (fraction of its max HP), whether it likely KOs, its share of our
+    best estimated damage, and whether it is usable this turn. Then TEAM_SIZE
+    team groups (switch actions 0..2), each: active/fainted/HP/can-switch-in,
+    best estimated damage vs the foe, the foe's estimated threat to it, whether
+    that threat likely KOs it, whether it likely outspeeds the foe, type
+    matchups, species and status. A slot-based policy scores every move (and
+    every switch) with one shared network over these groups.
+    """
+    feats: list[float] = []
+    foe_hp = hp(foe_active)
+    usable = {m.id for m in battle.available_moves} if battle is not None else set()
+    slots = (our_active_moves + [None] * 4)[:4]
+    move_damage = [estimated_damage(m, our_active, foe_active, attacker_owned=True)
+                   for m in slots]
+    best_move = max(move_damage, default=0.0)
+    for move, damage in zip(slots, move_damage):
+        feats += move_features(move, attacker=our_active, defender=foe_active)
+        feats += [bounded(damage), float(damage > 0 and damage >= foe_hp),
+                  damage / best_move if best_move > 0 else 0.0,
+                  float(move is not None and move.id in usable)]
+    foe_speed = (effective_stat(foe_active, "spe", owned=False)
+                 if foe_active is not None else 0.0)
+    switchable = ({species(p) for p in battle.available_switches}
+                  if battle is not None else set())
+    for p in (own + [None] * TEAM_SIZE)[:TEAM_SIZE]:
+        if p is None:
+            feats += [0.0] * TEAM_SLOT_WIDTH
+            continue
+        moves = known_moves(p, owned=True)
+        best = max((estimated_damage(m, p, foe_active, attacker_owned=True)
+                    for m in moves), default=0.0)
+        threat = foe_threat(foe_active, p)
+        feats += [float(bool(p.active)), float(bool(p.fainted)), hp(p),
+                  float(species(p) in switchable),
+                  bounded(best), bounded(threat),
+                  float(foe_active is not None and not p.fainted and threat >= hp(p)),
+                  float(foe_active is not None and
+                        effective_stat(p, "spe", owned=True) > foe_speed),
+                  max((matchup_type_multiplier(m.type, foe_active) for m in moves), default=0.0),
+                  matchup_type_multiplier(foe_active.type_1, p) if foe_active else 0.0,
+                  matchup_type_multiplier(foe_active.type_2, p) if foe_active else 0.0]
+        feats += onehot(species(p), SPECIES) + onehot(enum_name(p.status), STATUSES)
+    return feats
+
+
+MOVE_SLOT_WIDTH = MOVE_WIDTH + 4
+TEAM_SLOT_WIDTH = 11 + (len(SPECIES) + 1) + (len(STATUSES) + 1)
 GLOBAL_WIDTH = 11 + len(WEATHERS) + len(FIELDS) + 2 * len(SIDE_CONDS)
-N_FEATURES = GLOBAL_WIDTH + 6 * POKEMON_WIDTH + 3 * 7 + 4
+# The original features. Policies trained on them read only this prefix of
+# the observation (see ppo.load_policy); the action-slot groups follow it.
+LEGACY_N_FEATURES = GLOBAL_WIDTH + 6 * POKEMON_WIDTH + 3 * 7 + 4
+MOVE_SLOTS_START = LEGACY_N_FEATURES
+TEAM_SLOTS_START = MOVE_SLOTS_START + 4 * MOVE_SLOT_WIDTH
+N_FEATURES = TEAM_SLOTS_START + TEAM_SIZE * TEAM_SLOT_WIDTH
 
 

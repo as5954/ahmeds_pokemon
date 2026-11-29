@@ -17,7 +17,7 @@ from poke_env.player import Player
 from poke_env.player.battle_order import DefaultBattleOrder
 from features import N_FEATURES, battle_features, seed_all
 from pool import SETS, SPECIES, pack_team, sample_team
-from ppo import ACTION_COUNT, ActorCritic3, choose_action
+from ppo import ACTION_COUNT, choose_action, load_policy
 from prototype_3v3 import FORMAT
 
 
@@ -41,9 +41,7 @@ class TrainedPPOPlayer(Player):
 
 async def run(a):
     seed_all(a.seed)
-    model=ActorCritic3()
-    model.load_state_dict(torch.load(a.weights,map_location='cpu',weights_only=True))
-    model.eval()
+    model=load_policy(a.weights)
     names=tuple(x.strip().lower().replace('-','') for x in a.team.split(',')) if a.team else sample_team()
     team=pack_team(sample_team(names=names))
     print('Bot team:',names,flush=True)

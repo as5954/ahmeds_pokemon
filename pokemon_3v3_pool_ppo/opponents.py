@@ -12,7 +12,7 @@ import torch
 from poke_env.environment import SinglesEnv
 from poke_env.player import RandomPlayer, MaxBasePowerPlayer, SimpleHeuristicsPlayer
 from features import battle_features, matchup_type_multiplier
-from ppo import ActorCritic3
+from ppo import PolicyModel
 
 
 def known_damage_score(move, owner, foe) -> float:
@@ -90,15 +90,14 @@ class MixedOpponent(RandomPlayer):
     def __init__(self, *, max_history=6, **kwargs):
         super().__init__(**kwargs)
         self.max_history = max_history
-        self.snapshots: deque[tuple[int, ActorCritic3]] = deque(maxlen=max_history)
+        self.snapshots: deque[tuple[int, PolicyModel]] = deque(maxlen=max_history)
         self.mode = 'random'
         self.current_snapshot = None
         self._last_switch_by_tag = {}
         self.mode_counts = {'random':0,'maxpower':0,'typebot':0,'historical':0}
 
-    def add_snapshot(self, model: ActorCritic3, steps: int):
-        frozen = ActorCritic3()
-        frozen.load_state_dict(copy.deepcopy(model.state_dict()))
+    def add_snapshot(self, model: PolicyModel, steps: int):
+        frozen = copy.deepcopy(model)
         frozen.eval()
         for p in frozen.parameters(): p.requires_grad_(False)
         self.snapshots.append((steps,frozen))

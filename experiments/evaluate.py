@@ -28,8 +28,10 @@ sys.path.insert(0, str(PACKAGE))
 
 from features import seed_all  # noqa: E402
 from pool import sample_team  # noqa: E402
-from ppo import ActorCritic3, as_tensors  # noqa: E402
-from prototype_3v3 import make_env, reset_teams, step_safely  # noqa: E402
+from ppo import PolicyModel, as_tensors, load_policy  # noqa: E402
+from prototype_3v3 import (  # noqa: E402
+    DEFAULT_SHOWDOWN_PORT, make_env, reset_teams, step_safely,
+)
 from experiments.metrics import wilson_interval  # noqa: E402
 
 MODES = ("greedy", "sampled", "first_move")
@@ -75,7 +77,7 @@ def load_baseline_cache(path: Path) -> dict[str, Any]:
 
 
 def _select_action(
-    model: ActorCritic3 | None,
+    model: PolicyModel | None,
     observation: dict[str, Any],
     mode: str,
     sample_seed: int,
@@ -109,17 +111,18 @@ def _select_action(
 
 def evaluate_mode(
     opponent: str,
-    model: ActorCritic3 | None,
+    model: PolicyModel | None,
     mode: str,
     team_pairs: list[tuple[tuple[str, str, str], tuple[str, str, str]]],
     seed: int,
     max_concurrent_battles: int,
+    showdown_port: int = DEFAULT_SHOWDOWN_PORT,
 ) -> dict[str, Any]:
     games = len(team_pairs)
     worker_count = min(max_concurrent_battles, games)
     # PokeEnv's SingleAgentWrapper supports one active battle per environment.
     # Run independent environments concurrently instead of changing poke-env internals.
-    envs = [make_env(opponent) for _ in range(worker_count)]
+    envs = [make_env(opponent, showdown_port) for _ in range(worker_count)]
     start = time.perf_counter()
 
     def run_worker(worker_index: int) -> Counter[str]:
@@ -183,10 +186,9 @@ def evaluate_checkpoint(
     seed: int,
     max_concurrent_battles: int,
     baseline_cache: Path,
+    showdown_port: int = DEFAULT_SHOWDOWN_PORT,
 ) -> dict[str, Any]:
-    model = ActorCritic3()
-    model.load_state_dict(torch.load(weights, map_location="cpu", weights_only=True))
-    model.eval()
+    model = load_policy(weights)
 
     team_rng = random.Random(seed)
     team_pairs = [
@@ -227,7 +229,7 @@ def evaluate_checkpoint(
             else:
                 baseline = evaluate_mode(
                     opponent, None, "first_move", team_pairs, seed,
-                    max_concurrent_battles,
+                    max_concurrent_battles, showdown_port,
                 )
                 mode_results["first_move"] = baseline
                 cached_baselines[opponent] = baseline
@@ -240,7 +242,7 @@ def evaluate_checkpoint(
             if mode != "first_move":
                 mode_results[mode] = evaluate_mode(
                     opponent, model, mode, team_pairs, seed,
-                    max_concurrent_battles,
+                    max_concurrent_battles, showdown_port,
                 )
         results[opponent] = [mode_results[mode] for mode in modes]
 
@@ -277,6 +279,10 @@ def main() -> None:
     parser.add_argument("--max-concurrent-battles", type=int, default=10)
     parser.add_argument("--baseline-cache", type=Path)
     parser.add_argument("--output-json", type=Path)
+    parser.add_argument(
+        "--showdown-port", type=int, default=DEFAULT_SHOWDOWN_PORT,
+        help="Port of the local Showdown server (default 8000).",
+    )
     args = parser.parse_args()
     if args.battles < 1:
         parser.error("--battles must be positive")
@@ -295,6 +301,7 @@ def main() -> None:
         args.seed,
         args.max_concurrent_battles,
         baseline_cache,
+        args.showdown_port,
     )
     rendered = json.dumps(report, indent=2)
     print(rendered)
