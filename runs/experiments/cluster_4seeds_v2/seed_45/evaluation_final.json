@@ -1,0 +1,119 @@
+{
+  "weights": "/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_4seeds_v2/seed_45/policy.pt",
+  "seed": 2027,
+  "opponents": [
+    "typebot",
+    "heuristic"
+  ],
+  "max_concurrent_battles": 10,
+  "results": {
+    "typebot": [
+      {
+        "mode": "greedy",
+        "battles": 500,
+        "wins": 264,
+        "ties": 0,
+        "win_rate": 0.528,
+        "wilson_95": [
+          0.48419577166421596,
+          0.5713772652699372
+        ],
+        "decisions_per_battle": 11.416,
+        "cap_forfeits": 0,
+        "concurrent_battles": 10,
+        "elapsed_seconds": 179.75
+      },
+      {
+        "mode": "sampled",
+        "battles": 500,
+        "wins": 265,
+        "ties": 0,
+        "win_rate": 0.53,
+        "wilson_95": [
+          0.4861905914242533,
+          0.5733519481480536
+        ],
+        "decisions_per_battle": 11.886,
+        "cap_forfeits": 0,
+        "concurrent_battles": 10,
+        "elapsed_seconds": 161.04
+      },
+      {
+        "mode": "first_move",
+        "battles": 500,
+        "wins": 127,
+        "ties": 0,
+        "win_rate": 0.254,
+        "wilson_95": [
+          0.21782025491518664,
+          0.2939309205918972
+        ],
+        "decisions_per_battle": 11.506,
+        "cap_forfeits": 0,
+        "concurrent_battles": 10,
+        "elapsed_seconds": 227.35
+      }
+    ],
+    "heuristic": [
+      {
+        "mode": "greedy",
+        "battles": 500,
+        "wins": 295,
+        "ties": 0,
+        "win_rate": 0.59,
+        "wilson_95": [
+          0.5463626881245969,
+          0.6322649305923236
+        ],
+        "decisions_per_battle": 11.1,
+        "cap_forfeits": 0,
+        "concurrent_battles": 10,
+        "elapsed_seconds": 155.46
+      },
+      {
+        "mode": "sampled",
+        "battles": 500,
+        "wins": 269,
+        "ties": 0,
+        "win_rate": 0.538,
+        "wilson_95": [
+          0.494176845283715,
+          0.581243704841207
+        ],
+        "decisions_per_battle": 11.56,
+        "cap_forfeits": 0,
+        "concurrent_battles": 10,
+        "elapsed_seconds": 155.55
+      },
+      {
+        "mode": "first_move",
+        "battles": 500,
+        "wins": 132,
+        "ties": 0,
+        "win_rate": 0.264,
+        "wilson_95": [
+          0.22726783141305193,
+          0.3043308572848008
+        ],
+        "decisions_per_battle": 11.448,
+        "cap_forfeits": 0,
+        "concurrent_battles": 10,
+        "elapsed_seconds": 180.49
+      }
+    ]
+  },
+  "provenance": {
+    "project_commit": "fa3de35d8562a596ab73dd94e68f41e8ccf20986",
+    "showdown_commit": null,
+    "poke_env": "0.16.1"
+  },
+  "first_move_baselines": {
+    "cache": "/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_4seeds_v2/first_move_baselines.json",
+    "computed": [],
+    "reused": [
+      "typebot",
+      "heuristic"
+    ]
+  },
+  "note": "Team selection is seeded and matched across modes. Showdown battle randomness is not guaranteed to be controlled by this seed."
+}

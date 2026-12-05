@@ -1,0 +1,38 @@
+{
+  "weights": "/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_4seeds_v2/seed_44/policy_00035328.pt",
+  "seed": 2027,
+  "opponents": [
+    "typebot"
+  ],
+  "max_concurrent_battles": 10,
+  "results": {
+    "typebot": [
+      {
+        "mode": "sampled",
+        "battles": 100,
+        "wins": 38,
+        "ties": 0,
+        "win_rate": 0.38,
+        "wilson_95": [
+          0.29097599252478734,
+          0.47790244704488916
+        ],
+        "decisions_per_battle": 11.78,
+        "cap_forfeits": 0,
+        "concurrent_battles": 10,
+        "elapsed_seconds": 55.82
+      }
+    ]
+  },
+  "provenance": {
+    "project_commit": "fa3de35d8562a596ab73dd94e68f41e8ccf20986",
+    "showdown_commit": null,
+    "poke_env": "0.16.1"
+  },
+  "first_move_baselines": {
+    "cache": "/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_4seeds_v2/first_move_baselines.json",
+    "computed": [],
+    "reused": []
+  },
+  "note": "Team selection is seeded and matched across modes. Showdown battle randomness is not guaranteed to be controlled by this seed."
+}

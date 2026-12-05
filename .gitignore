@@ -18,17 +18,17 @@ Thumbs.db
 .env.*
 !.env.example
 *.log
+*.showdown-*
 
 # Keep Node.js dependency trees out of source control, including vendored Showdown.
 node_modules/
 
 # Generated results and heavyweight training checkpoints
-/runs/
-/results/
+
 /results_*/
-*.pt
 *.pth
 *.ckpt
+/node_modules/
 
 # A small set of deliberately shared, documented inference models is allowed
 !models/*.pt

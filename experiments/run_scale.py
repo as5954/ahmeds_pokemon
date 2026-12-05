@@ -604,8 +604,9 @@ def main() -> None:
         )
     # Turn SIGTERM (e.g. a cluster job ending) into a normal exit so launched
     # Showdown servers are stopped.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
-
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, lambda num, _frame: sys.exit(128 + num))
+        
     shared = SharedState(args.showdown_ports)
     with showdown_servers(args.showdown_ports, args.launch_showdown, args.output):
         seed_pool = ThreadPoolExecutor(
