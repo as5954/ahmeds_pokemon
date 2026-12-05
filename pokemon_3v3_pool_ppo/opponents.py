@@ -93,6 +93,7 @@ class MixedOpponent(RandomPlayer):
         self.snapshots: deque[tuple[int, PolicyModel]] = deque(maxlen=max_history)
         self.mode = 'random'
         self.current_snapshot = None
+        self.current_snapshot_step = None
         self._last_switch_by_tag = {}
         self.mode_counts = {'random':0,'maxpower':0,'typebot':0,'historical':0}
 
@@ -103,6 +104,8 @@ class MixedOpponent(RandomPlayer):
         self.snapshots.append((steps,frozen))
 
     def choose_for_next_battle(self, steps:int, *, strategy:str, start:int, historical_prob:float):
+        self.current_snapshot = None
+        self.current_snapshot_step = None
         if strategy == 'curriculum':
             prob = historical_prob if steps >= start and self.snapshots else 0.0
             # Remaining mixture retains a strong fixed-opponent anchor.
@@ -114,7 +117,10 @@ class MixedOpponent(RandomPlayer):
             self.mode = 'historical' if self.snapshots else 'typebot'
         else:
             self.mode = strategy
-        self.current_snapshot = random.choice(list(self.snapshots))[1] if self.mode=='historical' else None
+        if self.mode == 'historical':
+            self.current_snapshot_step, self.current_snapshot = random.choice(
+                list(self.snapshots)
+            )
         self.mode_counts[self.mode] += 1
 
     @torch.no_grad()

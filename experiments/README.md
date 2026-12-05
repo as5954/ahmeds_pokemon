@@ -1,8 +1,8 @@
 # Scaled 3v3 experiments
 
-`run_scale.py` runs timed PPO training with periodic resumable checkpoints. It
-can train several seeds concurrently and schedule checkpoint evaluations on
-idle Showdown servers. For installation and the basic project workflow, see
+`run_scale.py` runs timed or decision-budget PPO training with periodic
+resumable checkpoints. It can train several seeds concurrently and schedule
+checkpoint evaluations on idle Showdown servers. For installation and the basic project workflow, see
 the [repository README](../README.md); for agent implementation, see the
 [3v3 package guide](../pokemon_3v3_pool_ppo/README.md).
 
@@ -67,8 +67,45 @@ python experiments/run_scale.py \
   --output runs/experiments/seed42
 ```
 
-Training time accumulates across resumes. The trainer saves atomically and
-starts a new battle after resuming; simulator state is not checkpointed.
+For a decision-count budget instead of elapsed training time, pass both
+`--total-decisions` and `--checkpoint-decisions`:
+
+```bash
+python experiments/run_scale.py \
+  --seeds 42 \
+  --total-decisions 50000 \
+  --checkpoint-decisions 10000 \
+  --output runs/experiments/seed42_steps
+```
+
+Decision-budget checkpoints are exact cumulative decision targets. Timed runs
+remain the default. Checkpoint evaluations default to greedy and sampled play
+against both typebot and heuristic opponents; override these with
+`--checkpoint-eval-modes` and `--checkpoint-eval-opponents`. PPO hyperparameters
+including `--entropy`, `--gamma`, `--gae-lambda`, `--clip`, and `--epochs` are
+recorded in the experiment config and must remain unchanged when resuming.
+
+Time budgets accumulate training time across resumes; decision budgets use
+cumulative decisions. The trainer saves atomically and starts a new battle
+after resuming; simulator state is not checkpointed.
+Each seed also writes `training_metrics.csv` at checkpoint boundaries, even
+when the timed runner skips evaluation. PPO metrics summarize updates since
+the previous row; decision rates distinguish cumulative run throughput from
+the current session. Opponent counts are cumulative across resumes.
+The PPO diagnostics include clip fraction (the share of optimizer samples
+whose probability ratio exceeded the clipping range) and explained variance
+(`1 - Var(returns - values) / Var(returns)`, computed from rollout targets and
+pre-update value predictions). Undefined explained variance for constant
+targets is recorded as zero.
+`training_episodes.jsonl` records each completed training episode's shaped
+return, opponent mode, historical snapshot step when applicable, length,
+explicit `won`/`lost` outcomes, and turn-cap forfeit status. Fixed evaluations
+remain the preferred evidence for opponent comparisons.
+`checkpoint_manifest.jsonl` records each time or decision target's numbered
+policy and measured training time. Existing evaluation JSONs remain authoritative for
+which policy was actually tested. If a resumed legacy run has neither a
+manifest entry nor an evaluation JSON for a past target, the run log marks
+that evaluation unavailable instead of substituting the latest policy.
 
 ## Evaluate a checkpoint
 
@@ -87,26 +124,52 @@ python experiments/evaluate.py \
 ```
 
 The evaluator uses matched seeded team selections across action modes, reports
-95% Wilson intervals, and can cache the first-move baseline. Showdown's own
-battle randomness is not guaranteed to be controlled by the seed. Evaluation
-is limited to teams drawn from the fixed twelve-species pool.
+95% Wilson intervals, and caches policy-independent first-move and scripted
+agent baselines. Modes include `greedy`, `sampled`, `first_move`, `typebot`,
+`heuristic`, `random`, and `maxpower`. It also writes
+one compact battle record per opponent/mode/team pair to a sibling
+`*.battles.jsonl` file (or to `--output-battles-jsonl` when specified). The
+stable `team_pair_id` joins the same seeded teams across modes; rows include
+the team-selection seed, sampled-action seed base, Python opponent RNG seed,
+winner, turns, action-count summary, slot-0 legal/selected counts, voluntary
+and forced switches, status/setup move counts, and bad-matchup switch counts.
+The Python opponent RNG is reseeded
+for each mode, but concurrent scheduling can change draw order and Showdown's
+own battle randomness is not guaranteed to be controlled by the seed. Treat
+team-pair matching as useful pairing, not an exact replay guarantee.
+Evaluation is limited to teams drawn from the fixed twelve-species pool.
 
 ## Recorded results
 
 The four completed runs in `runs/experiments/cluster_4seeds_v2` each trained
-for about 30 minutes and evaluated the final greedy policy over 500 battles
-per opponent:
+for about 30 minutes. Final evaluation ran 500 battles per opponent and
+action mode; the table separates greedy and sampled results:
 
-| Opponent | Seed 42 | Seed 43 | Seed 44 | Seed 45 | Mean | First-move baseline |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Type-aware bot | 51.8% | 49.6% | 52.2% | 52.8% | 51.6% | 25.4% |
-| Held-out heuristic | 54.8% | 52.4% | 53.2% | 59.0% | 54.9% | 26.4% |
+| Opponent | Seed 42 | Seed 43 | Seed 44 | Seed 45 | Greedy mean | Sampled mean | First-move baseline |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Type-aware bot | 51.8% | 49.6% | 52.2% | 52.8% | 51.6% | 47.0% | 25.4% |
+| Held-out heuristic | 54.8% | 52.4% | 53.2% | 59.0% | 54.9% | 48.5% | 26.4% |
 
 These are exploratory results for this restricted roster, not performance
 against unrestricted competitive teams. Read
 [`reports/3v3_changes_summary.md`](../reports/3v3_changes_summary.md) for the
 policy ablation and interpretation. Run configuration and raw evaluations in
-the seed directories are the provenance for these figures.
+the seed directories are the provenance for these figures. Intermediate
+checkpoint evaluations use sampled actions, whereas the final table reports
+greedy and sampled results separately. The same team-selection seed was used
+for all four training seeds and action modes, so seed-level results share
+evaluation teams and are not independent test sets.
+
+The earlier `cluster_4seeds` archive contains one completed initial result
+(seed 44: 54.4% vs. typebot and 56.4% vs. the heuristic), followed by two
+failed final-evaluation attempts at 14:39 and 15:44; v2 was the subsequent
+rerun. The retry records' checkpoint metadata was incorrect because they
+resumed past the intermediate targets. The
+[`checkpoint_evaluation_corrections.jsonl`](../runs/experiments/cluster_4seeds/checkpoint_evaluation_corrections.jsonl)
+sidecar reconciles tested checkpoint paths, decisions, and results from the
+saved evaluation JSONs while leaving the original experiment log untouched.
+Exact training time is unavailable where no successful source record saved
+it, and is left null rather than inferred from the target label.
 
 ## Tests
 

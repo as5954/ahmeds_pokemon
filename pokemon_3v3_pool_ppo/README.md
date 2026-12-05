@@ -13,7 +13,10 @@ For installation and the recommended timed-training workflow, start with the
 - `features.py` encodes 3,267 bounded values. It includes the agent's team,
   battle state, revealed opponent information, and action-specific move and
   switch features. Unrevealed opposing Pokémon and hidden opponent spreads
-  are not exposed.
+  are not exposed. The roster uses a fixed set for each species, so once an
+  opponent's species is revealed, its set is inferable; the information
+  boundary protects unrevealed team members and opponent-specific hidden
+  details, not unknown sets for known species.
 - Damage and threat features are estimates, not Showdown's exact damage
   calculation. Opponent estimates use public base stats and a neutral assumed
   spread.
@@ -70,7 +73,18 @@ python pokemon_3v3_pool_ppo/prototype_3v3.py train \
 
 `--steps` is the cumulative target. Keep the training configuration unchanged
 when resuming. The checkpoint restores optimizer and RNG state, but starts a
-new battle.
+new battle. `training_metrics.csv` is written at checkpoint/evaluation
+boundaries even with `--skip-evaluation`; it reports interval-averaged PPO
+losses, entropy, approximate KL, clip fraction, explained variance, cumulative
+and session throughput, opponent counts, and completed-episode return
+summaries. Clip fraction is the share of optimizer samples outside the PPO
+clipping range. Explained variance compares rollout returns with value
+predictions before the update; constant-return batches are recorded as zero.
+`training_episodes.jsonl` preserves each completed episode's shaped return and
+opponent mode (including the selected historical snapshot step), explicit
+`won`/`lost` outcomes, battle length, and turn-cap-forfeit status. Changing
+evaluation battle count, seed, or PPO hyperparameters requires keeping the saved
+configuration for a resumed run.
 
 ## Checks and other commands
 

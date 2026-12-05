@@ -211,6 +211,45 @@ def empty_batch():
     return {x:[] for x in ('obs','mask','action','logp','value','reward','done')}
 
 
+def add_weighted_metrics(totals, total_weight, metrics, weight):
+    for name, value in metrics.items():
+        totals[name] = totals.get(name, 0.0) + float(value) * weight
+    return total_weight + weight
+
+
+def mean_weighted_metrics(totals, total_weight):
+    if total_weight <= 0:
+        return {}
+    return {name: value / total_weight for name, value in totals.items()}
+
+
+def ensure_csv_fields(path, fields, *, reset=False):
+    if reset or not path.exists():
+        with path.open('w',newline='',encoding='utf-8') as f:
+            csv.DictWriter(f,fieldnames=fields).writeheader()
+        return
+    with path.open(newline='',encoding='utf-8') as f:
+        reader=csv.DictReader(f)
+        existing_fields=reader.fieldnames or []
+        rows=list(reader)
+    if existing_fields==fields:
+        return
+    if existing_fields and not set(existing_fields).issubset(fields):
+        raise ValueError(
+            f'CSV schema differs in {path}; use a new output directory.'
+        )
+    temporary=path.with_name(path.name+'.tmp')
+    try:
+        with temporary.open('w',newline='',encoding='utf-8') as f:
+            writer=csv.DictWriter(f,fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(rows)
+        os.replace(temporary,path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
 def atomic_torch_save(value,path):
     temporary=path.with_name(path.name+'.tmp')
     try:
@@ -230,6 +269,7 @@ def save_checkpoint(out,model,optimizer,steps,battles,opponent,*,
     atomic_torch_save({
         'model':model.state_dict(), 'optimizer':optimizer.state_dict(),
         'steps':steps,'battles':battles,'snapshots':snapshots,
+        'mode_counts':dict(opponent.mode_counts),
         'training_elapsed_seconds':training_elapsed_seconds,
         'py_random':random.getstate(),'numpy_random':np.random.get_state(),
         'torch_random':torch.get_rng_state(),
@@ -243,7 +283,82 @@ def resume_settings(args):
     return dict(opponent=args.opponent,selfplay_start=args.selfplay_start,
                 historical_prob=args.historical_prob,rollout=args.rollout,
                 lr=args.lr,architecture=args.architecture,reward=args.reward,
-                legacy_features=args.legacy_features)
+                legacy_features=args.legacy_features,
+                eval_battles=args.eval_battles,eval_seed=args.eval_seed,
+                gamma=args.gamma,gae_lambda=args.gae_lambda,clip=args.clip,
+                epochs=args.epochs,minibatch=args.minibatch,
+                entropy=args.entropy,max_grad_norm=args.max_grad_norm)
+
+
+def checkpoint_resume_settings(checkpoint, output):
+    defaults = {
+        'eval_battles': 60,
+        'eval_seed': 2027,
+        'gamma': .99,
+        'gae_lambda': .95,
+        'clip': .2,
+        'epochs': 4,
+        'minibatch': 64,
+        'entropy': .01,
+        'max_grad_norm': .5,
+    }
+    saved = {**LEGACY_RESUME_DEFAULTS, **checkpoint.get('resume_config', {})}
+    run_config_path = output / 'run_config.json'
+    run_args = {}
+    if run_config_path.is_file():
+        run_args = json.loads(run_config_path.read_text(encoding='utf-8')).get('args', {})
+    for key, default in defaults.items():
+        saved.setdefault(key, run_args.get(key, default))
+    return saved
+
+
+def restore_mode_counts(opponent, checkpoint):
+    saved_counts=checkpoint.get('mode_counts',{})
+    for mode in opponent.mode_counts:
+        opponent.mode_counts[mode]=int(saved_counts.get(mode,0))
+
+
+def opponent_sampling_metadata(args, *, snapshots_available=False):
+    strategy = args.opponent
+    scripted_probabilities = None
+    if strategy == 'curriculum':
+        scripted_probabilities = {'random':.20,'maxpower':.30,'typebot':.50}
+        configured = args.historical_prob > 0 and args.selfplay_start < 2**63 - 1
+        start_step = args.selfplay_start if configured else None
+        historical_probability = args.historical_prob if configured else 0.0
+        start_reached = configured and args.selfplay_start < args.steps
+    elif strategy == 'historical':
+        configured = True
+        start_step = None
+        historical_probability = 1.0
+        start_reached = args.steps > 0
+    else:
+        scripted_probabilities = {strategy:1.0}
+        configured = False
+        start_step = None
+        historical_probability = 0.0
+        start_reached = False
+
+    snapshots_generated = not args.skip_evaluation
+    snapshot_expected = snapshots_available or (
+        snapshots_generated and args.steps > args.eval_every
+    )
+    return {
+        'strategy': strategy,
+        'base_scripted_probabilities': scripted_probabilities,
+        'selection_unit': 'battle',
+        'historical_self_play': {
+            'configured': configured,
+            'start_step': start_step,
+            'probability_after_start': historical_probability,
+            'requires_snapshot': configured,
+            'snapshot_available_at_resume': snapshots_available,
+            'snapshot_generation_enabled': snapshots_generated,
+            'may_occur_before_target': bool(
+                configured and start_reached and snapshot_expected
+            ),
+        },
+    }
 
 
 def train(args):
@@ -260,7 +375,7 @@ def train(args):
             raise ValueError('Cannot resume: observation or Pokemon pool changed '
                              '(checkpoints from before the damage features need '
                              '--legacy-features --architecture shared --reward legacy).')
-        original={**LEGACY_RESUME_DEFAULTS,**ckpt.get('resume_config',{})}
+        original=checkpoint_resume_settings(ckpt,out)
         current=resume_settings(args)
         if original!=current:
             raise ValueError(f'Resume config differs! Saved {original}; now {current}. '
@@ -273,12 +388,14 @@ def train(args):
             raise ValueError(f'Target steps {args.steps} must exceed checkpoint step {steps}.')
         print(f'Resuming at {steps} decisions; a fresh battle starts (simulator states not serialized).',flush=True)
     resume_config=resume_settings(args)
+    snapshots_available=bool(ckpt and ckpt.get('snapshots'))
     meta=dict(poke_env='0.16.1',format=FORMAT,pool=list(SPECIES),team_size=3,
               state_features=model.input_dim,action_count=ACTION_COUNT,
               reward=dict(preset=args.reward,**REWARDS[args.reward]),
               architecture=args.architecture,
               algorithm='our PPO with clipped loss, GAE, legal action masking',
-              opponent_sampling='scripted bots + historical frozen PPO snapshots',
+              opponent_sampling=opponent_sampling_metadata(
+                  args,snapshots_available=snapshots_available),
               args=vars(args))
     (out/'run_config.json').write_text(json.dumps(meta,indent=2),encoding='utf-8')
     train_env=make_env('curriculum',args.showdown_port,args.reward)
@@ -291,6 +408,7 @@ def train(args):
     if ckpt is not None:
         for old_steps,state in ckpt.get('snapshots',[]):
             mixer.snapshots.append((old_steps,load_policy(state)))
+        restore_mode_counts(mixer,ckpt)
         random.setstate(ckpt['py_random'])
         np.random.set_state(ckpt['numpy_random'])
         torch.set_rng_state(ckpt['torch_random'])
@@ -300,11 +418,24 @@ def train(args):
             'typebot_switches_per_battle','typebot_bad_matchup_switch_rate',
             'typebot_turns_per_battle','typebot_cap_forfeits',
             'snapshots','train_random','train_maxpower','train_typebot','train_historical',
-            'ppo_policy_loss','ppo_value_loss','ppo_entropy','ppo_approx_kl']
-    if not args.skip_evaluation and (not results.exists() or steps==0):
-        with results.open('w',newline='',encoding='utf-8') as f:
-            csv.DictWriter(f,fieldnames=fields).writeheader()
-    training_secs=0.0
+            'ppo_policy_loss','ppo_value_loss','ppo_entropy','ppo_approx_kl',
+            'ppo_clip_fraction','ppo_explained_variance']
+    training_metrics=out/'training_metrics.csv'
+    training_episodes=out/'training_episodes.jsonl'
+    training_fields=[
+        'steps','session_decisions','train_battles','training_elapsed_seconds',
+        'session_training_seconds','train_decisions_per_second',
+        'session_decisions_per_second','evaluation_performed',
+        'evaluation_battles_configured','evaluation_seed_configured',
+        'train_random','train_maxpower','train_typebot','train_historical',
+        'completed_episodes','episode_return_by_opponent',
+        'rollout_updates','ppo_policy_loss','ppo_value_loss','ppo_entropy',
+        'ppo_approx_kl','ppo_clip_fraction','ppo_explained_variance',
+    ]
+    ensure_csv_fields(training_metrics,training_fields)
+    if not args.skip_evaluation:
+        ensure_csv_fields(results,fields,reset=steps==0)
+    session_start_steps=steps
     session_started=0.0
     next_eval=((steps//args.eval_every)+1)*args.eval_every
     next_checkpoint_seconds=(
@@ -312,7 +443,16 @@ def train(args):
         * args.checkpoint_interval_seconds
         if args.checkpoint_interval_seconds else None
     )
-    last_losses={}
+    interval_metric_totals=defaultdict(float)
+    interval_metric_weight=0
+    interval_updates=0
+    interval_episode_returns=defaultdict(float)
+    interval_episode_counts=Counter()
+    eval_metric_totals=defaultdict(float)
+    eval_metric_weight=0
+    episode_return=0.0
+    episode_decisions=0
+    episode_forced_forfeit=False
 
     def elapsed_training_seconds():
         return saved_training_seconds + time.perf_counter() - session_started
@@ -338,7 +478,6 @@ def train(args):
                (args.time_limit_seconds is None or
                 elapsed_training_seconds()<args.time_limit_seconds)):
             batch=empty_batch()
-            t0=time.perf_counter()
             for _ in range(min(args.rollout,args.steps-steps)):
                 action,logp,value=choose_action(model,obs)
                 batch['obs'].append(obs['observation'].copy())
@@ -349,9 +488,32 @@ def train(args):
                 obs,reward,done,forfeited=step_safely(train_env,action)
                 batch['reward'].append(float(reward))
                 batch['done'].append(bool(done))
+                episode_return+=float(reward)
+                episode_decisions+=1
+                episode_forced_forfeit=episode_forced_forfeit or bool(forfeited)
                 steps+=1
                 if done:
                     battles+=1
+                    opponent_mode=mixer.mode
+                    interval_episode_returns[opponent_mode]+=episode_return
+                    interval_episode_counts[opponent_mode]+=1
+                    episode_record={
+                        'steps':steps,
+                        'session_start_steps':session_start_steps,
+                        'opponent_mode':opponent_mode,
+                        'historical_snapshot_step':mixer.current_snapshot_step,
+                        'episode_return':round(episode_return,6),
+                        'episode_decisions':episode_decisions,
+                        'turns':int(train_env.env.battle1.turn),
+                        'won':bool(train_env.env.battle1.won),
+                        'lost':bool(train_env.env.battle1.lost),
+                        'forced_forfeit':episode_forced_forfeit,
+                    }
+                    with training_episodes.open('a',encoding='utf-8') as f:
+                        f.write(json.dumps(episode_record,sort_keys=True)+'\n')
+                    episode_return=0.0
+                    episode_decisions=0
+                    episode_forced_forfeit=False
                     obs=reset_train()
             if batch['done'][-1]:
                 bootstrap=0.0
@@ -360,12 +522,18 @@ def train(args):
                     x,mask=as_tensors(obs)
                     _,v=model(x,mask)
                     bootstrap=float(v.item())
-            last_losses=ppo_update(model,optimizer,batch,bootstrap,
-                                   gamma=args.gamma,gae_lambda=args.gae_lambda,
-                                   clip=args.clip,epochs=args.epochs,
-                                   minibatch=args.minibatch,entropy_coef=args.entropy,
-                                   max_grad_norm=args.max_grad_norm)
-            training_secs+=time.perf_counter()-t0
+            update_metrics=ppo_update(model,optimizer,batch,bootstrap,
+                                      gamma=args.gamma,gae_lambda=args.gae_lambda,
+                                      clip=args.clip,epochs=args.epochs,
+                                      minibatch=args.minibatch,entropy_coef=args.entropy,
+                                      max_grad_norm=args.max_grad_norm)
+            interval_metric_weight=add_weighted_metrics(
+                interval_metric_totals,interval_metric_weight,
+                update_metrics,len(batch['reward']))
+            eval_metric_weight=add_weighted_metrics(
+                eval_metric_totals,eval_metric_weight,
+                update_metrics,len(batch['reward']))
+            interval_updates+=1
             elapsed=elapsed_training_seconds()
             eval_due=steps>=next_eval or steps>=args.steps
             time_checkpoint_due=(
@@ -378,6 +546,10 @@ def train(args):
             )
             if eval_due or time_checkpoint_due or time_limit_reached:
                 event_started=time.perf_counter()
+                averaged_metrics=mean_weighted_metrics(
+                    interval_metric_totals,interval_metric_weight)
+                evaluation_metrics=mean_weighted_metrics(
+                    eval_metric_totals,eval_metric_weight)
                 if not args.skip_evaluation:
                     if eval_due:
                         metrics={name:evaluate(e,model,args.eval_battles,seed=args.eval_seed)
@@ -385,10 +557,10 @@ def train(args):
                         scores=' | '.join(f'{name} {metrics[name]["win_rate"]:.1%}' for name in opponents)
                         print(f'{steps:>8} decisions / {battles:>5} training battles | {scores} | '
                               f'typebot switches {metrics["typebot"]["voluntary_switches_per_battle"]:.2f}/battle '
-                              f'| {steps/max(training_secs,1e-9):.1f} steps/s '
+                              f'| {steps/max(elapsed,1e-9):.1f} cumulative steps/s '
                               f'| snapshots {len(mixer.snapshots)}',flush=True)
                         row=dict(steps=steps,train_battles=battles,
-                                 train_decisions_per_second=round(steps/max(training_secs,1e-9),2),
+                                 train_decisions_per_second=round(steps/max(elapsed,1e-9),2),
                                  vs_random=metrics['random']['win_rate'],
                                  vs_maxpower=metrics['maxpower']['win_rate'],
                                  vs_typebot=metrics['typebot']['win_rate'],
@@ -398,17 +570,57 @@ def train(args):
                                  typebot_cap_forfeits=metrics['typebot']['cap_forfeits'],
                                  snapshots=len(mixer.snapshots),
                                  **{f'train_{k}':mixer.mode_counts[k] for k in mixer.mode_counts},
-                                 **{f'ppo_{k}':last_losses.get(k,0.0) for k in
-                                    ('policy_loss','value_loss','entropy','approx_kl')})
+                                 **{f'ppo_{k}':evaluation_metrics.get(k,0.0) for k in
+                                    ('policy_loss','value_loss','entropy','approx_kl',
+                                     'clip_fraction','explained_variance')})
                         with results.open('a',newline='',encoding='utf-8') as f:
                             csv.DictWriter(f,fieldnames=fields).writerow(row)
                         mixer.add_snapshot(model,steps)
                         next_eval=((steps//args.eval_every)+1)*args.eval_every
+                        eval_metric_totals.clear()
+                        eval_metric_weight=0
                 save_checkpoint(
                     out,model,optimizer,steps,battles,mixer,
                     resume_config=resume_config,
                     training_elapsed_seconds=elapsed,
                 )
+                session_elapsed=max(elapsed-saved_training_seconds,0.0)
+                training_row=dict(
+                    steps=steps,
+                    session_decisions=steps-session_start_steps,
+                    train_battles=battles,
+                    training_elapsed_seconds=round(elapsed,3),
+                    session_training_seconds=round(session_elapsed,3),
+                    train_decisions_per_second=round(steps/max(elapsed,1e-9),2),
+                    session_decisions_per_second=round(
+                        (steps-session_start_steps)/max(session_elapsed,1e-9),2),
+                    evaluation_performed=bool(eval_due and not args.skip_evaluation),
+                    evaluation_battles_configured=args.eval_battles,
+                    evaluation_seed_configured=args.eval_seed,
+                    completed_episodes=sum(interval_episode_counts.values()),
+                    episode_return_by_opponent=json.dumps({
+                        mode:{
+                            'completed_episodes':count,
+                            'mean_return':round(
+                                interval_episode_returns[mode]/count,6
+                            ),
+                        }
+                        for mode,count in sorted(interval_episode_counts.items())
+                    },sort_keys=True),
+                    rollout_updates=interval_updates,
+                    **{f'train_{mode}':count
+                       for mode,count in mixer.mode_counts.items()},
+                    **{f'ppo_{name}':averaged_metrics.get(name,0.0)
+                       for name in ('policy_loss','value_loss','entropy','approx_kl',
+                                    'clip_fraction','explained_variance')},
+                )
+                with training_metrics.open('a',newline='',encoding='utf-8') as f:
+                    csv.DictWriter(f,fieldnames=training_fields).writerow(training_row)
+                interval_metric_totals.clear()
+                interval_metric_weight=0
+                interval_updates=0
+                interval_episode_returns.clear()
+                interval_episode_counts.clear()
                 if time_checkpoint_due and next_checkpoint_seconds is not None:
                     while next_checkpoint_seconds<=elapsed:
                         next_checkpoint_seconds+=args.checkpoint_interval_seconds

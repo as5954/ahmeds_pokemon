@@ -1,9 +1,10 @@
-"""Run timed Phase 1 PPO training with periodic resumable checkpoints.
+"""Run budgeted Phase 1 PPO training with periodic resumable checkpoints.
 
 Each Showdown server port is leased to one job (a seed's training, or one
 checkpoint evaluation) at a time. With several servers (--servers N), seeds
 train concurrently and checkpoint evaluations run on idle servers instead of
 pausing training. With the default single server, jobs run one after another.
+Training budgets can be specified in elapsed minutes or cumulative decisions.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
@@ -35,6 +36,17 @@ SHOWDOWN_DIR = ROOT / "pokemon-showdown"
 SERVER_START_TIMEOUT_SECONDS = 300
 MAX_STEPS = 2**63 - 1
 SELFPLAY_DISABLED_START = MAX_STEPS
+PPO_DEFAULTS = {
+    "gamma": 0.99,
+    "gae_lambda": 0.95,
+    "clip": 0.2,
+    "epochs": 4,
+    "minibatch": 64,
+    "entropy": 0.01,
+    "max_grad_norm": 0.5,
+}
+CHECKPOINT_EVAL_MODES = ("greedy", "sampled")
+CHECKPOINT_EVAL_OPPONENTS = ("typebot", "heuristic")
 
 
 def git_revision(path: Path) -> str | None:
@@ -79,9 +91,8 @@ class SharedState:
         self.evaluations = ThreadPoolExecutor(
             max_workers=len(ports), thread_name_prefix="evaluation"
         )
-        # Final evaluations share the first-move baseline cache file; running
-        # them one at a time lets later seeds reuse the cached baselines.
-        self.final_evaluation_lock = threading.Lock()
+        # Evaluations that use static agent baselines share a cache file.
+        self.baseline_cache_lock = threading.Lock()
         self.log_lock = threading.Lock()
         self._stopping = False
         self._children: set[subprocess.Popen[str]] = set()
@@ -248,6 +259,35 @@ def checkpoint_targets(duration_seconds: int, interval_seconds: int) -> list[int
     return targets
 
 
+def training_budget(args: argparse.Namespace) -> tuple[str, int, int, list[int]]:
+    total_decisions = getattr(args, "total_decisions", None)
+    if total_decisions is not None:
+        interval = args.checkpoint_decisions
+        return (
+            "decisions",
+            int(total_decisions),
+            int(interval),
+            checkpoint_targets(int(total_decisions), int(interval)),
+        )
+    duration = int(args.duration_minutes) * 60
+    interval = int(args.checkpoint_minutes) * 60
+    return "seconds", duration, interval, checkpoint_targets(duration, interval)
+
+
+def target_field(target_unit: str) -> str:
+    if target_unit not in {"seconds", "decisions"}:
+        raise ValueError(f"Unknown training target unit: {target_unit}")
+    return f"target_{target_unit}"
+
+
+def evaluation_path_for(output: Path, target: int, target_unit: str) -> Path:
+    if target_unit == "seconds":
+        return output / f"evaluation_{target:07d}s.json"
+    if target_unit == "decisions":
+        return output / f"evaluation_{target:09d}decisions.json"
+    raise ValueError(f"Unknown training target unit: {target_unit}")
+
+
 def latest_checkpoint(output: Path) -> tuple[int, float]:
     path = output / "training_checkpoint.pt"
     if not path.is_file():
@@ -257,6 +297,76 @@ def latest_checkpoint(output: Path) -> tuple[int, float]:
         int(checkpoint["steps"]),
         float(checkpoint.get("training_elapsed_seconds", 0.0)),
     )
+
+
+def numbered_policy_steps(path: str | Path) -> int:
+    name = Path(path).name
+    prefix, suffix = "policy_", ".pt"
+    if not name.startswith(prefix) or not name.endswith(suffix):
+        raise ValueError(f"Expected a numbered policy checkpoint, got {path!s}.")
+    step_text = name[len(prefix) : -len(suffix)]
+    if not step_text.isdigit():
+        raise ValueError(f"Invalid policy checkpoint filename: {name}.")
+    return int(step_text)
+
+
+def checkpoint_from_evaluation(
+    evaluation_path: Path, target: int, target_unit: str = "seconds"
+) -> dict[str, Any]:
+    result = json.loads(evaluation_path.read_text(encoding="utf-8"))
+    weights = result.get("weights")
+    if not isinstance(weights, str):
+        raise ValueError(f"Evaluation is missing its checkpoint path: {evaluation_path}")
+    decisions = numbered_policy_steps(weights)
+    if target_unit == "decisions" and decisions != target:
+        raise ValueError(
+            f"Decision-target evaluation {evaluation_path} tested {decisions} "
+            f"decisions, not target {target}."
+        )
+    return {
+        target_field(target_unit): target,
+        "target_unit": target_unit,
+        "training_seconds": None,
+        "decisions": decisions,
+        "checkpoint": Path(weights).name,
+        "evaluation_weights": weights,
+        "time_source": "unrecorded",
+    }
+
+
+def load_checkpoint_manifest(
+    output: Path, target_unit: str = "seconds"
+) -> dict[int, dict[str, Any]]:
+    manifest_path = output / "checkpoint_manifest.jsonl"
+    if not manifest_path.is_file():
+        return {}
+    entries: dict[int, dict[str, Any]] = {}
+    with manifest_path.open(encoding="utf-8") as stream:
+        for line_number, line in enumerate(stream, start=1):
+            entry = json.loads(line)
+            entry_unit = entry.get("target_unit", "seconds")
+            if entry_unit != target_unit:
+                raise ValueError(
+                    f"Checkpoint manifest uses {entry_unit}, not {target_unit}: "
+                    f"{manifest_path}:{line_number}."
+                )
+            target = int(entry[target_field(target_unit)])
+            numbered_policy_steps(entry["checkpoint"])
+            if target in entries and entries[target] != entry:
+                raise ValueError(
+                    f"Conflicting checkpoint manifest entries for {target}s "
+                    f"in {manifest_path}:{line_number}."
+                )
+            entries[target] = entry
+    return entries
+
+
+def resolve_manifest_checkpoint(output: Path, entry: dict[str, Any]) -> Path | None:
+    local_path = output / Path(entry["checkpoint"]).name
+    if local_path.is_file():
+        return local_path
+    recorded_path = Path(entry["checkpoint"])
+    return recorded_path if recorded_path.is_file() else None
 
 
 def append_jsonl(path: Path, record: dict[str, Any], lock: threading.Lock) -> None:
@@ -306,20 +416,29 @@ def run_checkpoint_evaluation(
     baseline_cache: Path,
     log_path: Path,
 ) -> None:
-    with shared.ports.lease() as port:
-        shared.run_logged(
-            evaluation_command(
-                args,
-                weights,
-                ["typebot"],
-                ["sampled"],
-                args.intermediate_eval_battles,
-                evaluation_path,
-                baseline_cache,
-                port,
-            ),
-            log_path,
-        )
+    modes = getattr(args, "checkpoint_eval_modes", ["sampled"])
+    opponents = getattr(args, "checkpoint_eval_opponents", ["typebot"])
+    static_modes = {"first_move", "typebot", "heuristic", "random", "maxpower"}
+    cache_lock = (
+        shared.baseline_cache_lock
+        if any(mode in static_modes for mode in modes)
+        else nullcontext()
+    )
+    with cache_lock:
+        with shared.ports.lease() as port:
+            shared.run_logged(
+                evaluation_command(
+                    args,
+                    weights,
+                    opponents,
+                    modes,
+                    args.intermediate_eval_battles,
+                    evaluation_path,
+                    baseline_cache,
+                    port,
+                ),
+                log_path,
+            )
 
 
 def run_seed(
@@ -327,37 +446,60 @@ def run_seed(
 ) -> bool:
     output = run_root / f"seed_{seed}"
     output.mkdir(parents=True, exist_ok=True)
-    duration_seconds = args.duration_minutes * 60
-    interval_seconds = args.checkpoint_minutes * 60
-    targets = checkpoint_targets(duration_seconds, interval_seconds)
+    target_unit, budget_total, budget_interval, targets = training_budget(args)
+    checkpoint_modes = getattr(args, "checkpoint_eval_modes", ["sampled"])
+    checkpoint_opponents = getattr(
+        args, "checkpoint_eval_opponents", ["typebot"]
+    )
+    budget_name = "training_decisions" if target_unit == "decisions" else "training_seconds"
+    interval_name = (
+        "checkpoint_interval_decisions"
+        if target_unit == "decisions"
+        else "checkpoint_interval_seconds"
+    )
+    config = {
+        budget_name: budget_total,
+        interval_name: budget_interval,
+        "checkpoint_targets": targets,
+        "checkpoint_target_unit": target_unit,
+        "opponent": args.opponent,
+        "selfplay_start": SELFPLAY_DISABLED_START,
+        "historical_self_play": False,
+        "rollout": args.rollout,
+        "learning_rate": args.learning_rate,
+        "architecture": args.architecture,
+        "reward": args.reward,
+        "legacy_features": args.legacy_features,
+        "intermediate_eval_battles": args.intermediate_eval_battles,
+        "final_eval_battles": args.eval_battles,
+        "evaluation_seed": args.eval_seed,
+        "max_concurrent_battles": args.max_concurrent_battles,
+        "showdown_servers": len(args.showdown_ports),
+        "full_eval": seed in args.full_eval_seeds,
+        "checkpoint_eval_modes": checkpoint_modes,
+        "checkpoint_eval_opponents": checkpoint_opponents,
+    }
+    config.update({
+        name: getattr(args, name, default)
+        for name, default in PPO_DEFAULTS.items()
+    })
+    if target_unit == "seconds":
+        config["training_minutes"] = args.duration_minutes
+        config["checkpoint_interval_minutes"] = args.checkpoint_minutes
+        config["checkpoint_targets_seconds"] = targets
     record: dict[str, Any] = {
-        "experiment": "phase1_timed_training",
+        "experiment": "phase1_training",
         "seed": seed,
         "started_at": datetime.now(timezone.utc).isoformat(),
         "project_commit": git_revision(ROOT),
         "showdown_commit": git_revision(ROOT.parent / "pokemon-showdown"),
-        "config": {
-            "training_minutes": args.duration_minutes,
-            "checkpoint_interval_minutes": args.checkpoint_minutes,
-            "checkpoint_targets_seconds": targets,
-            "opponent": args.opponent,
-            "selfplay_start": SELFPLAY_DISABLED_START,
-            "rollout": args.rollout,
-            "learning_rate": args.learning_rate,
-            "architecture": args.architecture,
-            "reward": args.reward,
-            "legacy_features": args.legacy_features,
-            "intermediate_eval_battles": args.intermediate_eval_battles,
-            "final_eval_battles": args.eval_battles,
-            "evaluation_seed": args.eval_seed,
-            "max_concurrent_battles": args.max_concurrent_battles,
-            "showdown_servers": len(args.showdown_ports),
-            "full_eval": seed in args.full_eval_seeds,
-        },
+        "config": config,
         "checkpoint_evaluations": [],
+        "training_metrics_csv": str(output / "training_metrics.csv"),
+        "training_episodes_jsonl": str(output / "training_episodes.jsonl"),
     }
     active_log = output / "training.log"
-    baseline_cache = run_root / "first_move_baselines.json"
+    baseline_cache = run_root / "agent_mode_baselines.json"
     resume_path = output / "training_checkpoint.pt"
 
     try:
@@ -367,26 +509,66 @@ def run_seed(
                 f"Checkpoint already exists in {output}; pass --resume to continue "
                 "or choose a new --output directory."
             )
-        # (target, weights, evaluation path, evaluation log, pending evaluation)
-        checkpoints: list[tuple[int, Path, Path, Path, Future[None] | None]] = []
+        checkpoint_manifest = load_checkpoint_manifest(output, target_unit)
+        manifest_path = output / "checkpoint_manifest.jsonl"
+        checkpoints: list[dict[str, Any]] = []
         with shared.ports.lease() as port:
-            for target_seconds in targets:
-                if saved_elapsed < target_seconds:
+            for target in targets:
+                target_key = target_field(target_unit)
+                evaluation_path = evaluation_path_for(output, target, target_unit)
+                evaluation_log = evaluation_path.with_suffix(".log")
+                checkpoint_entry = checkpoint_manifest.get(target)
+                training_target_reached = (
+                    saved_elapsed >= target
+                    if target_unit == "seconds"
+                    else saved_steps >= target
+                )
+                if evaluation_path.is_file():
+                    evaluated_entry = checkpoint_from_evaluation(
+                        evaluation_path, target, target_unit
+                    )
+                    if checkpoint_entry is not None and (
+                        checkpoint_entry["checkpoint"]
+                        != evaluated_entry["checkpoint"]
+                        or checkpoint_entry["decisions"] != evaluated_entry["decisions"]
+                    ):
+                        raise ValueError(
+                            f"Checkpoint manifest disagrees with evaluation "
+                            f"{evaluation_path}."
+                        )
+                    if checkpoint_entry is None:
+                        checkpoint_entry = evaluated_entry
+                        append_jsonl(manifest_path, checkpoint_entry, shared.log_lock)
+                        checkpoint_manifest[target] = checkpoint_entry
+                elif (
+                    checkpoint_entry is None
+                    and target_unit == "decisions"
+                    and saved_steps >= target
+                    and (output / f"policy_{target:08d}.pt").is_file()
+                ):
+                    exact_policy = output / f"policy_{target:08d}.pt"
+                    checkpoint_entry = {
+                        "target_decisions": target,
+                        "target_unit": target_unit,
+                        "training_seconds": None,
+                        "decisions": target,
+                        "checkpoint": exact_policy.name,
+                        "time_source": "numbered_decision_checkpoint",
+                    }
+                    append_jsonl(manifest_path, checkpoint_entry, shared.log_lock)
+                    checkpoint_manifest[target] = checkpoint_entry
+                elif not training_target_reached:
                     training_command = [
                         sys.executable,
                         str(TRAINER),
                         "train",
                         "--steps",
-                        str(MAX_STEPS),
+                        str(target if target_unit == "decisions" else MAX_STEPS),
                         "--rollout",
                         str(args.rollout),
                         "--eval-every",
                         str(MAX_STEPS),
                         "--skip-evaluation",
-                        "--time-limit-seconds",
-                        str(target_seconds),
-                        "--checkpoint-interval-seconds",
-                        str(interval_seconds),
                         "--output",
                         str(output),
                         "--opponent",
@@ -395,6 +577,20 @@ def run_seed(
                         str(SELFPLAY_DISABLED_START),
                         "--lr",
                         str(args.learning_rate),
+                        "--gamma",
+                        str(getattr(args, "gamma", PPO_DEFAULTS["gamma"])),
+                        "--gae-lambda",
+                        str(getattr(args, "gae_lambda", PPO_DEFAULTS["gae_lambda"])),
+                        "--clip",
+                        str(getattr(args, "clip", PPO_DEFAULTS["clip"])),
+                        "--epochs",
+                        str(getattr(args, "epochs", PPO_DEFAULTS["epochs"])),
+                        "--minibatch",
+                        str(getattr(args, "minibatch", PPO_DEFAULTS["minibatch"])),
+                        "--entropy",
+                        str(getattr(args, "entropy", PPO_DEFAULTS["entropy"])),
+                        "--max-grad-norm",
+                        str(getattr(args, "max_grad_norm", PPO_DEFAULTS["max_grad_norm"])),
                         "--seed",
                         str(seed),
                         "--architecture",
@@ -405,24 +601,76 @@ def run_seed(
                         "--showdown-port",
                         str(port),
                     ]
+                    if target_unit == "seconds":
+                        training_command.extend([
+                            "--time-limit-seconds",
+                            str(target),
+                            "--checkpoint-interval-seconds",
+                            str(budget_interval),
+                        ])
                     if saved_steps:
                         training_command.extend(["--resume", str(resume_path)])
-                    active_log = output / f"train_to_{target_seconds:07d}s.log"
+                    target_label = (
+                        f"{target:07d}s"
+                        if target_unit == "seconds"
+                        else f"{target:09d}decisions"
+                    )
+                    active_log = output / f"train_to_{target_label}.log"
                     shared.run_logged(training_command, active_log)
                     saved_steps, saved_elapsed = latest_checkpoint(output)
-                    if saved_elapsed < target_seconds:
+                    reached_target = (
+                        saved_elapsed >= target
+                        if target_unit == "seconds"
+                        else saved_steps >= target
+                    )
+                    if not reached_target:
                         raise RuntimeError(
-                            f"Trainer stopped at {saved_elapsed:.1f}s, before target "
-                            f"{target_seconds}s."
+                            f"Trainer stopped at {saved_elapsed:.1f}s / {saved_steps} "
+                            f"decisions, before {target_unit} target {target}."
                         )
+                    weights = output / f"policy_{saved_steps:08d}.pt"
+                    if not weights.is_file():
+                        raise FileNotFoundError(
+                            f"Training checkpoint is missing: {weights}"
+                        )
+                    new_entry = {
+                        target_key: target,
+                        "target_unit": target_unit,
+                        "training_seconds": saved_elapsed,
+                        "decisions": saved_steps,
+                        "checkpoint": weights.name,
+                        "time_source": "trainer_checkpoint",
+                    }
+                    if checkpoint_entry is not None and checkpoint_entry != new_entry:
+                        raise ValueError(
+                            f"Checkpoint manifest disagrees with training state "
+                            f"at target {target} {target_unit}."
+                        )
+                    if checkpoint_entry is None:
+                        append_jsonl(manifest_path, new_entry, shared.log_lock)
+                        checkpoint_manifest[target] = new_entry
+                    checkpoint_entry = new_entry
 
-                weights = output / f"policy_{saved_steps:08d}.pt"
-                if not weights.is_file():
-                    raise FileNotFoundError(f"Training checkpoint is missing: {weights}")
-                evaluation_path = output / f"evaluation_{target_seconds:07d}s.json"
-                evaluation_log = output / f"evaluation_{target_seconds:07d}s.log"
+                unavailable_reason = None
+                weights = (
+                    resolve_manifest_checkpoint(output, checkpoint_entry)
+                    if checkpoint_entry is not None
+                    else None
+                )
+                if checkpoint_entry is None:
+                    unavailable_reason = (
+                        "No target checkpoint manifest or saved evaluation records "
+                        "which checkpoint was tested; final weights were not substituted."
+                    )
+                elif weights is None and not evaluation_path.is_file():
+                    unavailable_reason = (
+                        f"Recorded target checkpoint is missing: "
+                        f"{checkpoint_entry['checkpoint']}."
+                    )
+
                 pending = None
-                if not evaluation_path.is_file():
+                if unavailable_reason is None and not evaluation_path.is_file():
+                    assert weights is not None
                     # Evaluates on another idle server (or after training, when
                     # this is the only one) while training continues here.
                     pending = shared.evaluations.submit(
@@ -434,28 +682,80 @@ def run_seed(
                         baseline_cache,
                         evaluation_log,
                     )
-                checkpoints.append(
-                    (saved_elapsed, weights, evaluation_path, evaluation_log, pending)
-                )
+                checkpoints.append({
+                    target_key: target,
+                    "target_unit": target_unit,
+                    "checkpoint_entry": checkpoint_entry,
+                    "weights": weights,
+                    "evaluation_path": evaluation_path,
+                    "evaluation_log": evaluation_log,
+                    "pending": pending,
+                    "unavailable_reason": unavailable_reason,
+                })
 
-        for checkpoint_seconds, weights, evaluation_path, evaluation_log, pending in checkpoints:
+        for checkpoint in checkpoints:
+            target = checkpoint[target_field(target_unit)]
+            evaluation_path = checkpoint["evaluation_path"]
+            evaluation_log = checkpoint["evaluation_log"]
+            checkpoint_entry = checkpoint["checkpoint_entry"]
+            if checkpoint["unavailable_reason"] is not None:
+                record["checkpoint_evaluations"].append({
+                    target_field(target_unit): target,
+                    "target_unit": target_unit,
+                    "status": "unavailable",
+                    "reason": checkpoint["unavailable_reason"],
+                    "evaluation": str(evaluation_path),
+                })
+                continue
+            pending = checkpoint["pending"]
             if pending is not None:
                 active_log = evaluation_log
                 pending.result()
             evaluation_result = json.loads(evaluation_path.read_text(encoding="utf-8"))
-            typebot_result = evaluation_result["results"]["typebot"][0]
-            record["checkpoint_evaluations"].append(
-                {
-                    "training_seconds": checkpoint_seconds,
-                    "decisions": int(weights.stem.split("_")[-1]),
-                    "checkpoint": str(weights),
-                    "evaluation": str(evaluation_path),
-                    "battles": typebot_result["battles"],
-                    "wins": typebot_result["wins"],
-                    "win_rate": typebot_result["win_rate"],
-                    "wilson_95": typebot_result["wilson_95"],
-                }
+            evaluated_checkpoint = checkpoint_from_evaluation(
+                evaluation_path, target, target_unit
             )
+            if (
+                evaluated_checkpoint["checkpoint"]
+                != Path(checkpoint_entry["checkpoint"]).name
+                or evaluated_checkpoint["decisions"] != checkpoint_entry["decisions"]
+            ):
+                raise ValueError(
+                    f"Evaluation {evaluation_path} used "
+                    f"{evaluated_checkpoint['checkpoint']}, but target metadata "
+                    f"records {checkpoint_entry['checkpoint']}."
+                )
+            for opponent in checkpoint_opponents:
+                opponent_results = evaluation_result["results"].get(opponent)
+                if not isinstance(opponent_results, list) or len(opponent_results) != len(
+                    checkpoint_modes
+                ):
+                    raise ValueError(
+                        f"Evaluation {evaluation_path} does not contain one result "
+                        f"per configured mode for {opponent}."
+                    )
+                for mode, mode_result in zip(checkpoint_modes, opponent_results):
+                    if mode_result.get("mode", mode) != mode:
+                        raise ValueError(
+                            f"Evaluation {evaluation_path} mode ordering does not "
+                            f"match configured mode {mode}."
+                        )
+                    record["checkpoint_evaluations"].append({
+                        target_field(target_unit): target,
+                        "target_unit": target_unit,
+                        "training_seconds": checkpoint_entry["training_seconds"],
+                        "time_source": checkpoint_entry["time_source"],
+                        "decisions": evaluated_checkpoint["decisions"],
+                        "checkpoint": evaluation_result["weights"],
+                        "evaluation": str(evaluation_path),
+                        "status": "completed",
+                        "opponent": opponent,
+                        "mode": mode,
+                        "battles": mode_result["battles"],
+                        "wins": mode_result["wins"],
+                        "win_rate": mode_result["win_rate"],
+                        "wilson_95": mode_result["wilson_95"],
+                    })
 
         final_weights = output / "policy.pt"
         record["status"] = "completed"
@@ -465,7 +765,7 @@ def run_seed(
         if seed in args.full_eval_seeds:
             evaluation_path = output / "evaluation_final.json"
             active_log = output / "evaluation_final.log"
-            with shared.final_evaluation_lock, shared.ports.lease() as port:
+            with shared.baseline_cache_lock, shared.ports.lease() as port:
                 shared.run_logged(
                     evaluation_command(
                         args,
@@ -501,8 +801,12 @@ def run_seed(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--duration-minutes", type=int, default=30)
-    parser.add_argument("--checkpoint-minutes", type=int, default=5)
+    budget_group = parser.add_mutually_exclusive_group()
+    budget_group.add_argument("--duration-minutes", type=int)
+    budget_group.add_argument("--total-decisions", type=int)
+    checkpoint_group = parser.add_mutually_exclusive_group()
+    checkpoint_group.add_argument("--checkpoint-minutes", type=int)
+    checkpoint_group.add_argument("--checkpoint-decisions", type=int)
     parser.add_argument("--seeds", nargs="+", type=int, default=[42])
     parser.add_argument(
         "--opponent",
@@ -511,6 +815,17 @@ def main() -> None:
     )
     parser.add_argument("--rollout", type=int, default=256)
     parser.add_argument("--learning-rate", type=float, default=3e-4)
+    parser.add_argument("--gamma", type=float, default=PPO_DEFAULTS["gamma"])
+    parser.add_argument(
+        "--gae-lambda", type=float, default=PPO_DEFAULTS["gae_lambda"]
+    )
+    parser.add_argument("--clip", type=float, default=PPO_DEFAULTS["clip"])
+    parser.add_argument("--epochs", type=int, default=PPO_DEFAULTS["epochs"])
+    parser.add_argument("--minibatch", type=int, default=PPO_DEFAULTS["minibatch"])
+    parser.add_argument("--entropy", type=float, default=PPO_DEFAULTS["entropy"])
+    parser.add_argument(
+        "--max-grad-norm", type=float, default=PPO_DEFAULTS["max_grad_norm"]
+    )
     parser.add_argument(
         "--architecture",
         choices=("slot", "separate", "shared"),
@@ -529,6 +844,19 @@ def main() -> None:
         help="Train without the damage-estimate features (original observation).",
     )
     parser.add_argument("--intermediate-eval-battles", type=int, default=100)
+    parser.add_argument(
+        "--checkpoint-eval-modes",
+        nargs="+",
+        choices=("greedy", "sampled", "first_move", "typebot", "heuristic",
+                 "random", "maxpower"),
+        default=list(CHECKPOINT_EVAL_MODES),
+    )
+    parser.add_argument(
+        "--checkpoint-eval-opponents",
+        nargs="+",
+        choices=("random", "maxpower", "typebot", "heuristic"),
+        default=list(CHECKPOINT_EVAL_OPPONENTS),
+    )
     parser.add_argument("--eval-battles", type=int, default=500)
     parser.add_argument("--eval-seed", type=int, default=2027)
     parser.add_argument("--max-concurrent-battles", type=int, default=10)
@@ -564,7 +892,7 @@ def main() -> None:
     parser.add_argument(
         "--resume",
         action="store_true",
-        help="Continue accumulated training time from the saved checkpoint.",
+        help="Resume a saved checkpoint within the selected time or decision budget.",
     )
     parser.add_argument(
         "--output",
@@ -572,10 +900,26 @@ def main() -> None:
         default=ROOT / "runs" / "experiments" / "phase1_timed_training",
     )
     args = parser.parse_args()
-    if args.duration_minutes < 1 or args.checkpoint_minutes < 1:
-        parser.error("duration and checkpoint interval must be positive minutes")
-    if args.checkpoint_minutes > args.duration_minutes:
-        parser.error("checkpoint interval cannot exceed training duration")
+    if args.total_decisions is not None:
+        if args.total_decisions < 1:
+            parser.error("--total-decisions must be positive")
+        if args.checkpoint_decisions is None:
+            parser.error("--checkpoint-decisions is required with --total-decisions")
+        if args.checkpoint_decisions < 1:
+            parser.error("--checkpoint-decisions must be positive")
+        if args.checkpoint_decisions > args.total_decisions:
+            parser.error("--checkpoint-decisions cannot exceed --total-decisions")
+        args.duration_minutes = None
+        args.checkpoint_minutes = None
+    else:
+        if args.checkpoint_decisions is not None:
+            parser.error("--checkpoint-decisions requires --total-decisions")
+        args.duration_minutes = 30 if args.duration_minutes is None else args.duration_minutes
+        args.checkpoint_minutes = 5 if args.checkpoint_minutes is None else args.checkpoint_minutes
+        if args.duration_minutes < 1 or args.checkpoint_minutes < 1:
+            parser.error("duration and checkpoint interval must be positive minutes")
+        if args.checkpoint_minutes > args.duration_minutes:
+            parser.error("checkpoint interval cannot exceed training duration")
     if args.rollout < 1:
         parser.error("rollout must be positive")
     if args.intermediate_eval_battles < 1 or args.eval_battles < 1:

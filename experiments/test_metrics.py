@@ -1,13 +1,28 @@
 from __future__ import annotations
 
+import json
 import threading
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
+import torch
 from experiments.evaluate import load_baseline_cache
 from experiments.metrics import wilson_interval
-from experiments.run_scale import PortPool, checkpoint_targets
+from experiments.run_scale import (
+    PortPool,
+    SharedState,
+    checkpoint_from_evaluation,
+    checkpoint_targets,
+    evaluation_path_for,
+    load_checkpoint_manifest,
+    numbered_policy_steps,
+    resolve_manifest_checkpoint,
+    run_seed,
+    training_budget,
+)
 
 
 class WilsonIntervalTests(unittest.TestCase):
@@ -36,6 +51,17 @@ class ExperimentCostControlTests(unittest.TestCase):
         )
         self.assertEqual(checkpoint_targets(620, 300), [300, 600, 620])
 
+    def test_decision_budget_uses_decision_units_in_targets_and_filenames(self) -> None:
+        args = SimpleNamespace(total_decisions=2500, checkpoint_decisions=1000)
+        self.assertEqual(
+            training_budget(args),
+            ("decisions", 2500, 1000, [1000, 2000, 2500]),
+        )
+        self.assertEqual(
+            evaluation_path_for(Path("/runs/seed_42"), 1000, "decisions").name,
+            "evaluation_000001000decisions.json",
+        )
+
     def test_baseline_cache_starts_empty_and_rejects_unknown_schema(self) -> None:
         with TemporaryDirectory() as directory:
             path = Path(directory) / "baseline.json"
@@ -46,6 +72,363 @@ class ExperimentCostControlTests(unittest.TestCase):
             path.write_text('{"schema_version": 2, "entries": {}}', encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_baseline_cache(path)
+
+
+class CheckpointProvenanceTests(unittest.TestCase):
+    def test_evaluation_json_is_authoritative_for_tested_checkpoint(self) -> None:
+        with TemporaryDirectory() as directory:
+            evaluation = Path(directory) / "evaluation_0000300s.json"
+            evaluation.write_text(json.dumps({
+                "weights": "/old/worktree/seed_42/policy_00007168.pt",
+            }), encoding="utf-8")
+            checkpoint = checkpoint_from_evaluation(evaluation, 300)
+        self.assertEqual(checkpoint["decisions"], 7168)
+        self.assertEqual(checkpoint["checkpoint"], "policy_00007168.pt")
+        self.assertIsNone(checkpoint["training_seconds"])
+        self.assertEqual(checkpoint["time_source"], "unrecorded")
+
+    def test_manifest_resolves_checkpoint_after_resume(self) -> None:
+        with TemporaryDirectory() as directory:
+            output = Path(directory)
+            policy = output / "policy_00007168.pt"
+            policy.touch()
+            manifest = output / "checkpoint_manifest.jsonl"
+            manifest.write_text(json.dumps({
+                "target_seconds": 300,
+                "training_seconds": 301.25,
+                "decisions": 7168,
+                "checkpoint": policy.name,
+                "time_source": "trainer_checkpoint",
+            }) + "\n", encoding="utf-8")
+            entries = load_checkpoint_manifest(output)
+            self.assertEqual(entries[300]["decisions"], 7168)
+            self.assertEqual(
+                resolve_manifest_checkpoint(output, entries[300]), policy
+            )
+
+    def test_intermediate_checkpoint_path_must_include_step_number(self) -> None:
+        with self.assertRaises(ValueError):
+            numbered_policy_steps("policy.pt")
+
+    def test_resumed_seed_records_the_checkpoint_in_each_evaluation_json(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "seed_42"
+            output.mkdir()
+            torch.save({
+                "steps": 42000,
+                "training_elapsed_seconds": 600.0,
+            }, output / "training_checkpoint.pt")
+            for target, step, wins in ((300, 10000, 31), (600, 20000, 42)):
+                policy = output / f"policy_{step:08d}.pt"
+                policy.touch()
+                (output / f"evaluation_{target:07d}s.json").write_text(
+                    json.dumps({
+                        "weights": f"/old/run/seed_42/{policy.name}",
+                        "results": {
+                            "typebot": [{
+                                "battles": 100,
+                                "wins": wins,
+                                "win_rate": wins / 100,
+                                "wilson_95": [0.2, 0.5],
+                            }]
+                        },
+                    }),
+                    encoding="utf-8",
+                )
+            args = SimpleNamespace(
+                duration_minutes=10,
+                checkpoint_minutes=5,
+                opponent="curriculum",
+                rollout=256,
+                learning_rate=0.0003,
+                architecture="slot",
+                reward="win",
+                legacy_features=False,
+                intermediate_eval_battles=100,
+                eval_battles=500,
+                eval_seed=2027,
+                max_concurrent_battles=1,
+                showdown_ports=[8000],
+                full_eval_seeds=set(),
+                resume=True,
+                eval_opponents=["typebot", "heuristic"],
+            )
+            shared = SharedState([8000])
+            try:
+                self.assertTrue(run_seed(args, 42, root, shared))
+            finally:
+                shared.evaluations.shutdown(wait=True)
+            record = json.loads(
+                (root / "experiment_log.jsonl").read_text(encoding="utf-8")
+            )
+        self.assertEqual(
+            [entry["decisions"] for entry in record["checkpoint_evaluations"]],
+            [10000, 20000],
+        )
+        self.assertEqual(
+            [Path(entry["checkpoint"]).name
+             for entry in record["checkpoint_evaluations"]],
+            ["policy_00010000.pt", "policy_00020000.pt"],
+        )
+        self.assertTrue(all(
+            entry["training_seconds"] is None
+            for entry in record["checkpoint_evaluations"]
+        ))
+
+    def test_missing_resumed_target_is_marked_unavailable(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "seed_42"
+            output.mkdir()
+            torch.save({
+                "steps": 42000,
+                "training_elapsed_seconds": 300.0,
+            }, output / "training_checkpoint.pt")
+            args = SimpleNamespace(
+                duration_minutes=5,
+                checkpoint_minutes=5,
+                opponent="curriculum",
+                rollout=256,
+                learning_rate=0.0003,
+                architecture="slot",
+                reward="win",
+                legacy_features=False,
+                intermediate_eval_battles=100,
+                eval_battles=500,
+                eval_seed=2027,
+                max_concurrent_battles=1,
+                showdown_ports=[8000],
+                full_eval_seeds=set(),
+                resume=True,
+                eval_opponents=["typebot", "heuristic"],
+            )
+            shared = SharedState([8000])
+            try:
+                self.assertTrue(run_seed(args, 42, root, shared))
+            finally:
+                shared.evaluations.shutdown(wait=True)
+            record = json.loads(
+                (root / "experiment_log.jsonl").read_text(encoding="utf-8")
+            )
+        entry = record["checkpoint_evaluations"][0]
+        self.assertEqual(entry["status"], "unavailable")
+        self.assertNotIn("checkpoint", entry)
+        self.assertIn("not substituted", entry["reason"])
+
+    def test_existing_evaluation_is_authoritative_even_if_resume_time_is_earlier(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "seed_42"
+            output.mkdir()
+            torch.save({
+                "steps": 42000,
+                "training_elapsed_seconds": 120.0,
+            }, output / "training_checkpoint.pt")
+            (output / "evaluation_0000300s.json").write_text(
+                json.dumps({
+                    "weights": "/old/run/seed_42/policy_00007168.pt",
+                    "results": {
+                        "typebot": [{
+                            "battles": 100,
+                            "wins": 40,
+                            "win_rate": 0.4,
+                            "wilson_95": [0.3, 0.5],
+                        }]
+                    },
+                }),
+                encoding="utf-8",
+            )
+            args = SimpleNamespace(
+                duration_minutes=5,
+                checkpoint_minutes=5,
+                opponent="curriculum",
+                rollout=256,
+                learning_rate=0.0003,
+                architecture="slot",
+                reward="win",
+                legacy_features=False,
+                intermediate_eval_battles=100,
+                eval_battles=500,
+                eval_seed=2027,
+                max_concurrent_battles=1,
+                showdown_ports=[8000],
+                full_eval_seeds=set(),
+                resume=True,
+                eval_opponents=["typebot", "heuristic"],
+            )
+            shared = SharedState([8000])
+            try:
+                self.assertTrue(run_seed(args, 42, root, shared))
+            finally:
+                shared.evaluations.shutdown(wait=True)
+            record = json.loads(
+                (root / "experiment_log.jsonl").read_text(encoding="utf-8")
+            )
+        evaluation = record["checkpoint_evaluations"][0]
+        self.assertEqual(evaluation["checkpoint"],
+                         "/old/run/seed_42/policy_00007168.pt")
+        self.assertIsNone(evaluation["training_seconds"])
+
+    def test_decision_budget_records_each_checkpoint_mode_and_opponent(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "seed_42"
+            output.mkdir()
+            torch.save({
+                "steps": 1000,
+                "training_elapsed_seconds": 12.0,
+            }, output / "training_checkpoint.pt")
+            policy = output / "policy_00001000.pt"
+            policy.touch()
+            evaluation_path_for(output, 1000, "decisions").write_text(
+                json.dumps({
+                    "weights": f"/old/run/seed_42/{policy.name}",
+                    "results": {
+                        opponent: [
+                            {
+                                "mode": mode,
+                                "battles": 20,
+                                "wins": 10,
+                                "win_rate": 0.5,
+                                "wilson_95": [0.3, 0.7],
+                            }
+                            for mode in ("greedy", "sampled")
+                        ]
+                        for opponent in ("typebot", "heuristic")
+                    },
+                }),
+                encoding="utf-8",
+            )
+            args = SimpleNamespace(
+                total_decisions=1000,
+                checkpoint_decisions=1000,
+                opponent="curriculum",
+                rollout=256,
+                learning_rate=0.0003,
+                architecture="slot",
+                reward="win",
+                legacy_features=False,
+                intermediate_eval_battles=20,
+                eval_battles=500,
+                eval_seed=2027,
+                max_concurrent_battles=1,
+                showdown_ports=[8000],
+                full_eval_seeds=set(),
+                resume=True,
+                eval_opponents=["typebot", "heuristic"],
+                checkpoint_eval_modes=["greedy", "sampled"],
+                checkpoint_eval_opponents=["typebot", "heuristic"],
+            )
+            shared = SharedState([8000])
+            try:
+                self.assertTrue(run_seed(args, 42, root, shared))
+            finally:
+                shared.evaluations.shutdown(wait=True)
+            record = json.loads(
+                (root / "experiment_log.jsonl").read_text(encoding="utf-8")
+            )
+
+        self.assertEqual(
+            [
+                (entry["opponent"], entry["mode"])
+                for entry in record["checkpoint_evaluations"]
+            ],
+            [
+                ("typebot", "greedy"),
+                ("typebot", "sampled"),
+                ("heuristic", "greedy"),
+                ("heuristic", "sampled"),
+            ],
+        )
+        self.assertEqual(
+            record["checkpoint_evaluations"][0]["target_decisions"], 1000
+        )
+        self.assertEqual(record["config"]["entropy"], 0.01)
+
+    def test_decision_training_command_forwards_budget_and_ppo_settings(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "seed_7"
+            args = SimpleNamespace(
+                total_decisions=10,
+                checkpoint_decisions=10,
+                opponent="curriculum",
+                rollout=256,
+                learning_rate=0.0003,
+                gamma=0.97,
+                gae_lambda=0.9,
+                clip=0.15,
+                epochs=3,
+                minibatch=32,
+                entropy=0.02,
+                max_grad_norm=0.4,
+                architecture="slot",
+                reward="win",
+                legacy_features=False,
+                intermediate_eval_battles=5,
+                eval_battles=20,
+                eval_seed=2027,
+                max_concurrent_battles=1,
+                showdown_ports=[8000],
+                full_eval_seeds=set(),
+                resume=False,
+                checkpoint_eval_modes=["greedy"],
+                checkpoint_eval_opponents=["typebot"],
+            )
+            shared = SharedState([8000])
+            captured_commands = []
+
+            def fake_run_logged(command, _log_path):
+                captured_commands.append(command)
+                torch.save({
+                    "steps": 10,
+                    "training_elapsed_seconds": 2.0,
+                }, output / "training_checkpoint.pt")
+                (output / "policy_00000010.pt").touch()
+                (output / "policy.pt").touch()
+
+            def fake_checkpoint_evaluation(
+                _args, _shared, weights, evaluation_path, _cache, _log
+            ):
+                evaluation_path.write_text(json.dumps({
+                    "weights": str(weights.resolve()),
+                    "results": {
+                        "typebot": [{
+                            "mode": "greedy",
+                            "battles": 5,
+                            "wins": 3,
+                            "win_rate": 0.6,
+                            "wilson_95": [0.2, 0.9],
+                        }]
+                    },
+                }), encoding="utf-8")
+
+            try:
+                with (
+                    patch.object(shared, "run_logged", side_effect=fake_run_logged),
+                    patch(
+                        "experiments.run_scale.run_checkpoint_evaluation",
+                        side_effect=fake_checkpoint_evaluation,
+                    ),
+                ):
+                    self.assertTrue(run_seed(args, 7, root, shared))
+            finally:
+                shared.evaluations.shutdown(wait=True)
+
+        command = captured_commands[0]
+        self.assertEqual(command[command.index("--steps") + 1], "10")
+        for flag, value in (
+            ("--gamma", "0.97"),
+            ("--gae-lambda", "0.9"),
+            ("--clip", "0.15"),
+            ("--epochs", "3"),
+            ("--minibatch", "32"),
+            ("--entropy", "0.02"),
+            ("--max-grad-norm", "0.4"),
+        ):
+            self.assertEqual(command[command.index(flag) + 1], value)
+        self.assertNotIn("--time-limit-seconds", command)
 
 
 class PortPoolTests(unittest.TestCase):

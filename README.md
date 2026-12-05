@@ -17,7 +17,8 @@ prototypes and their standalone guides have been removed.
 - `reports/3v3_changes_summary.md` — architecture changes and benchmark
   interpretation.
 - `runs/experiments/` — saved training runs and evaluation records.
-- `models/` — selected inference checkpoints, when included.
+- `models/` — checkpoint artifacts; the committed 3v3 checkpoint is an older
+  flat-policy model, not the current slot policy.
 - `pokemon-showdown/` — bundled Pokémon Showdown checkout.
 
 For model and environment details, see
@@ -93,9 +94,12 @@ python experiments/run_scale.py \
   --output runs/experiments/local_seed42
 ```
 
-The timed runner disables historical self-play. It trains against the
-scripted-opponent curriculum. To scale across local servers, see the
-experiments guide.
+The runner disables historical self-play and trains against the
+scripted-opponent curriculum. Use `--total-decisions` with
+`--checkpoint-decisions` for a decision-budget comparison instead of the
+default time budget. Checkpoint curves evaluate greedy and sampled modes
+against typebot and heuristic opponents by default. To scale across local
+servers, see the experiments guide.
 
 To evaluate a saved checkpoint against the type-aware training baseline and
 the held-out `SimpleHeuristicsPlayer`:
@@ -121,16 +125,26 @@ The recorded four-seed run in `runs/experiments/cluster_4seeds_v2` used the
 slot policy for 30 minutes per seed, with 500 final evaluation battles per
 opponent. Its greedy win rates were:
 
-| Opponent | Seed results | Mean | First-move baseline |
-| --- | --- | ---: | ---: |
-| Type-aware bot | 51.8%, 49.6%, 52.2%, 52.8% | 51.6% | 25.4% |
-| Held-out heuristic | 54.8%, 52.4%, 53.2%, 59.0% | 54.9% | 26.4% |
+| Opponent | Greedy seed results | Greedy mean | Sampled mean | First-move baseline |
+| --- | --- | ---: | ---: | ---: |
+| Type-aware bot | 51.8%, 49.6%, 52.2%, 52.8% | 51.6% | 47.0% | 25.4% |
+| Held-out heuristic | 54.8%, 52.4%, 53.2%, 59.0% | 54.9% | 48.5% | 26.4% |
 
 These are results on random teams from this fixed pool, not unseen Pokémon
 species or unrestricted competitive play. The timed runs disabled historical
-self-play, and Showdown battle randomness is not fully controlled by the
-Python seeds. See the run logs and
+self-play. The seed results and greedy mean are greedy; the sampled mean is
+reported separately. Intermediate checkpoint evaluations used sampled
+actions, so they are not directly comparable to the final greedy results. The
+same seeded team selections were reused across the four seeds and action
+modes, so those results are paired rather than independent test sets.
+Showdown battle randomness is not fully controlled by the Python seeds. See
+the run logs and
 [`reports/3v3_changes_summary.md`](reports/3v3_changes_summary.md) for context.
+
+`models/3v3_140200.pt` is retained as a historical flat-policy checkpoint. It
+uses the older 2,823-feature, 26-action head and is not the current 3,267-
+feature slot policy; do not present it as the model that produced the latest
+timed-run results.
 
 ## Reproducibility and collaboration
 

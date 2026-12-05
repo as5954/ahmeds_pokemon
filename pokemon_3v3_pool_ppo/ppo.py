@@ -199,10 +199,20 @@ def choose_action(model: PolicyModel | None, observation, deterministic=False):
     return int(action.item()), float(dist.log_prob(action).item()), float(value.item())
 
 
+def explained_variance(targets, predictions) -> float:
+    """Return 1 - Var(targets - predictions) / Var(targets), or 0 if undefined."""
+    targets = np.asarray(targets, dtype=np.float64)
+    predictions = np.asarray(predictions, dtype=np.float64)
+    target_variance = np.var(targets)
+    if target_variance <= 1e-8:
+        return 0.0
+    return float(1.0 - np.var(targets - predictions) / target_variance)
+
+
 def ppo_update(model, optimizer, batch, bootstrap, *, gamma=.99, gae_lambda=.95,
                clip=.2, epochs=4, minibatch=64, entropy_coef=.02,
                value_coef=.5, max_grad_norm=.5):
-    """Our own clipped PPO and GAE implementation, no third-party RL trainer."""
+    """Run PPO; return sample-averaged losses, KL, clip fraction, and rollout EV."""
     rewards = np.asarray(batch["reward"], np.float32)
     values = np.asarray(batch["value"], np.float32)
     dones = np.asarray(batch["done"], np.float32)
@@ -215,6 +225,7 @@ def ppo_update(model, optimizer, batch, bootstrap, *, gamma=.99, gae_lambda=.95,
         gae = delta + gamma * gae_lambda * is_live * gae
         adv[i] = gae
     returns = adv + values
+    ev = explained_variance(returns, values)
 
     obs = torch.as_tensor(np.stack(batch["obs"]), dtype=torch.float32)
     masks = torch.as_tensor(np.stack(batch["mask"]), dtype=torch.bool)
@@ -225,7 +236,8 @@ def ppo_update(model, optimizer, batch, bootstrap, *, gamma=.99, gae_lambda=.95,
     adv = (adv - adv.mean()) / (adv.std(unbiased=False) + 1e-8)
 
     metrics = defaultdict(float)
-    batches = 0
+    optimized_samples = 0
+    clipped_samples = 0
     for _ in range(epochs):
         for indices in torch.randperm(len(rewards)).split(minibatch):
             dist, val = model(obs[indices], masks[indices])
@@ -241,11 +253,22 @@ def ppo_update(model, optimizer, batch, bootstrap, *, gamma=.99, gae_lambda=.95,
             for group in model.parameter_groups():
                 nn.utils.clip_grad_norm_(group, max_grad_norm)
             optimizer.step()
-            metrics["policy_loss"] += policy_loss.item()
-            metrics["value_loss"] += value_loss.item()
-            metrics["entropy"] += entropy.item()
-            metrics["approx_kl"] += ((ratio - 1) - (logp - old_logp[indices])).mean().item()
-            batches += 1
-    return {k: v / max(batches, 1) for k, v in metrics.items()}
+            sample_count = indices.numel()
+            metrics["policy_loss"] += policy_loss.item() * sample_count
+            metrics["value_loss"] += value_loss.item() * sample_count
+            metrics["entropy"] += entropy.item() * sample_count
+            metrics["approx_kl"] += (
+                ((ratio - 1) - (logp - old_logp[indices])).mean().item()
+                * sample_count
+            )
+            clipped_samples += int(((ratio - 1).abs() > clip).sum().item())
+            optimized_samples += sample_count
+    result = {
+        name: value / max(optimized_samples, 1)
+        for name, value in metrics.items()
+    }
+    result["clip_fraction"] = clipped_samples / max(optimized_samples, 1)
+    result["explained_variance"] = ev
+    return result
 
 

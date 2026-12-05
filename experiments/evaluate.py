@@ -10,7 +10,6 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import random
-import secrets
 import subprocess
 import sys
 import time
@@ -20,21 +19,32 @@ from typing import Any
 
 import numpy as np
 import torch
+from poke_env.environment import SinglesEnv
+from poke_env.player import (
+    MaxBasePowerPlayer,
+    RandomPlayer,
+    SimpleHeuristicsPlayer,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "pokemon_3v3_pool_ppo"
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(PACKAGE))
 
-from features import seed_all  # noqa: E402
+from features import bad_matchup, seed_all  # noqa: E402
+from opponents import TypeAwarePlayer, typebot_order  # noqa: E402
 from pool import sample_team  # noqa: E402
 from ppo import PolicyModel, as_tensors, load_policy  # noqa: E402
 from prototype_3v3 import (  # noqa: E402
-    DEFAULT_SHOWDOWN_PORT, make_env, reset_teams, step_safely,
+    DEFAULT_SHOWDOWN_PORT, FORMAT, describe_action, make_env, reset_teams,
+    step_safely,
 )
 from experiments.metrics import wilson_interval  # noqa: E402
 
-MODES = ("greedy", "sampled", "first_move")
+POLICY_MODES = ("greedy", "sampled")
+SCRIPTED_MODES = ("typebot", "heuristic", "random", "maxpower")
+STATIC_MODES = ("first_move", *SCRIPTED_MODES)
+MODES = (*POLICY_MODES, *STATIC_MODES)
 OPPONENTS = ("random", "maxpower", "typebot", "heuristic")
 
 
@@ -56,6 +66,8 @@ def _evaluation_fingerprint() -> str:
     for path in (
         Path(__file__),
         PACKAGE / "pool.py",
+        PACKAGE / "features.py",
+        PACKAGE / "opponents.py",
         PACKAGE / "prototype_3v3.py",
     ):
         digest.update(path.name.encode("utf-8"))
@@ -72,7 +84,7 @@ def load_baseline_cache(path: Path) -> dict[str, Any]:
         or cache.get("schema_version") != 1
         or not isinstance(cache.get("entries"), dict)
     ):
-        raise ValueError(f"Unsupported first-move baseline cache: {path}")
+        raise ValueError(f"Unsupported agent baseline cache: {path}")
     return cache
 
 
@@ -81,6 +93,8 @@ def _select_action(
     observation: dict[str, Any],
     mode: str,
     sample_seed: int,
+    battle: Any = None,
+    scripted_player: Any = None,
 ) -> int:
     mask = np.asarray(observation["action_mask"], dtype=bool)
     if mode == "first_move":
@@ -91,6 +105,16 @@ def _select_action(
         if not legal_actions.size:
             raise ValueError("No legal actions in observation")
         return int(legal_actions[0])
+
+    if mode in SCRIPTED_MODES:
+        if battle is None or scripted_player is None:
+            raise ValueError(f"Mode {mode!r} requires a battle and scripted player")
+        order = (
+            typebot_order(scripted_player, battle)
+            if mode == "typebot"
+            else scripted_player.choose_move(battle)
+        )
+        return int(SinglesEnv.order_to_action(order, battle))
 
     if model is None:
         raise ValueError(f"Mode {mode!r} requires a PPO model")
@@ -109,58 +133,181 @@ def _select_action(
     return int(action.item())
 
 
+def _make_scripted_player(mode: str) -> Any:
+    player_type = {
+        "typebot": TypeAwarePlayer,
+        "heuristic": SimpleHeuristicsPlayer,
+        "random": RandomPlayer,
+        "maxpower": MaxBasePowerPlayer,
+    }.get(mode)
+    if player_type is None:
+        raise ValueError(f"Unknown scripted action mode: {mode}")
+    return player_type(battle_format=FORMAT, start_listening=False)
+
+
+def _status_or_setup(move: Any) -> bool:
+    category = getattr(getattr(move, "category", None), "name", "")
+    return (
+        category.upper() == "STATUS"
+        or bool(getattr(move, "self_boost", None))
+        or bool(getattr(move, "boosts", None))
+    )
+
+
+def _action_move(battle: Any, action: int) -> Any | None:
+    if not 6 <= action < 10 or battle.active_pokemon is None:
+        return None
+    known_moves = list(battle.active_pokemon.moves.values())[:4]
+    available_moves = battle.available_moves
+    known_ids = {move.id for move in known_moves}
+    action_moves = (
+        available_moves
+        if len(available_moves) == 1 and available_moves[0].id not in known_ids
+        else known_moves
+    )
+    index = (action - 6) % 4
+    return action_moves[index] if index < len(action_moves) else None
+
+
 def evaluate_mode(
     opponent: str,
     model: PolicyModel | None,
     mode: str,
     team_pairs: list[tuple[tuple[str, str, str], tuple[str, str, str]]],
     seed: int,
+    opponent_rng_seed: int,
     max_concurrent_battles: int,
     showdown_port: int = DEFAULT_SHOWDOWN_PORT,
 ) -> dict[str, Any]:
     games = len(team_pairs)
     worker_count = min(max_concurrent_battles, games)
+    random.seed(opponent_rng_seed)
+    np.random.seed(opponent_rng_seed & 0xFFFFFFFF)
     # PokeEnv's SingleAgentWrapper supports one active battle per environment.
     # Run independent environments concurrently instead of changing poke-env internals.
     envs = [make_env(opponent, showdown_port) for _ in range(worker_count)]
+    scripted_players = [
+        _make_scripted_player(mode) if mode in SCRIPTED_MODES else None
+        for _ in range(worker_count)
+    ]
     start = time.perf_counter()
 
-    def run_worker(worker_index: int) -> Counter[str]:
+    def run_worker(
+        worker_index: int,
+    ) -> tuple[Counter[str], Counter[str], list[dict[str, Any]]]:
         env = envs[worker_index]
         stats: Counter[str] = Counter()
+        status_setup_moves: Counter[str] = Counter()
+        battle_records: list[dict[str, Any]] = []
         for game_index in range(worker_index, games, worker_count):
             our_team, their_team = team_pairs[game_index]
             observation, _, _, _ = reset_teams(
                 env, ours=our_team, theirs=their_team
             )
             decisions = 0
+            action_summary: Counter[str] = Counter()
+            slot0_legal = 0
+            slot0_selected = 0
+            voluntary_switches = 0
+            forced_switches = 0
+            bad_matchup_opportunities = 0
+            bad_matchup_switches = 0
+            battle_status_setup_moves: Counter[str] = Counter()
+            cap_forfeit = False
             done = False
             while not done:
                 action_seed = seed + game_index * 1_000_003 + decisions
-                action = _select_action(model, observation, mode, action_seed)
                 mask = np.asarray(observation["action_mask"], dtype=bool)
+                battle = env.env.battle1
+                action = _select_action(
+                    model,
+                    observation,
+                    mode,
+                    action_seed,
+                    battle,
+                    scripted_players[worker_index],
+                )
                 if not 0 <= action < len(mask) or not mask[action]:
                     raise RuntimeError(f"{mode} selected illegal action {action}")
+                action_summary[describe_action(battle, action)] += 1
+                slot0_legal += int(len(mask) > 6 and bool(mask[6]))
+                slot0_selected += int(action == 6)
+                has_legal_move = bool(np.any(mask[6:10]))
+                has_legal_switch = bool(np.any(mask[:6]))
+                if action < 6:
+                    if has_legal_move:
+                        voluntary_switches += 1
+                    else:
+                        forced_switches += 1
+                in_bad_matchup = bad_matchup(battle)
+                if in_bad_matchup and has_legal_move and has_legal_switch:
+                    bad_matchup_opportunities += 1
+                    bad_matchup_switches += int(action < 6)
+                move = _action_move(battle, action)
+                if move is not None and _status_or_setup(move):
+                    battle_status_setup_moves[move.id] += 1
                 observation, _, done, forced_forfeit = step_safely(env, action)
                 stats["cap_forfeits"] += forced_forfeit
+                cap_forfeit = cap_forfeit or bool(forced_forfeit)
                 decisions += 1
 
             battle = env.env.battle1
-            stats["wins"] += int(bool(battle.won))
-            stats["ties"] += int(not battle.won and not battle.lost)
+            won = bool(battle.won)
+            lost = bool(battle.lost)
+            stats["wins"] += int(won)
+            stats["ties"] += int(not won and not lost)
             stats["decisions"] += decisions
-        return stats
+            team_pair_id = f"{seed}:{game_index:06d}"
+            battle_records.append({
+                "team_pair_id": team_pair_id,
+                "team_pair_index": game_index,
+                "team_seed": seed,
+                "sampled_action_seed_base": seed + game_index * 1_000_003,
+                "opponent_rng_seed": opponent_rng_seed,
+                "opponent": opponent,
+                "mode": mode,
+                "agent_team": list(our_team),
+                "opponent_team": list(their_team),
+                "winner": "agent" if won else "opponent" if lost else "tie",
+                "turns": int(battle.turn),
+                "decisions": decisions,
+                "action_summary": dict(sorted(action_summary.items())),
+                "slot0_legal_decisions": slot0_legal,
+                "slot0_selected_decisions": slot0_selected,
+                "slot0_selection_rate": (
+                    slot0_selected / slot0_legal if slot0_legal else None
+                ),
+                "voluntary_switches": voluntary_switches,
+                "forced_switches": forced_switches,
+                "status_setup_move_counts": dict(
+                    sorted(battle_status_setup_moves.items())
+                ),
+                "bad_matchup_opportunities": bad_matchup_opportunities,
+                "bad_matchup_switches": bad_matchup_switches,
+                "bad_matchup_switch_rate": (
+                    bad_matchup_switches / bad_matchup_opportunities
+                    if bad_matchup_opportunities else None
+                ),
+                "cap_forfeit": cap_forfeit,
+            })
+            status_setup_moves.update(battle_status_setup_moves)
+        return stats, status_setup_moves, battle_records
 
     try:
         with ThreadPoolExecutor(max_workers=worker_count) as executor:
-            worker_stats = list(executor.map(run_worker, range(worker_count)))
+            worker_results = list(executor.map(run_worker, range(worker_count)))
     finally:
         for env in envs:
             env.close()
 
     stats: Counter[str] = Counter()
-    for worker_stat in worker_stats:
+    status_setup_moves: Counter[str] = Counter()
+    battle_records = []
+    for worker_stat, worker_moves, worker_records in worker_results:
         stats.update(worker_stat)
+        status_setup_moves.update(worker_moves)
+        battle_records.extend(worker_records)
+    battle_records.sort(key=lambda result: result["team_pair_index"])
     elapsed = time.perf_counter() - start
     wins = stats["wins"]
     low, high = wilson_interval(wins, games)
@@ -173,9 +320,19 @@ def evaluate_mode(
         "wilson_95": [low, high],
         "decisions_per_battle": stats["decisions"] / games,
         "cap_forfeits": stats["cap_forfeits"],
+        "status_setup_move_counts": dict(sorted(status_setup_moves.items())),
         "concurrent_battles": worker_count,
         "elapsed_seconds": round(elapsed, 2),
+        "battle_records": battle_records,
     }
+
+
+def write_battle_records(path: Path, records: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as stream:
+        for record in records:
+            stream.write(json.dumps(record, sort_keys=True, separators=(",", ":")))
+            stream.write("\n")
 
 
 def evaluate_checkpoint(
@@ -187,20 +344,22 @@ def evaluate_checkpoint(
     max_concurrent_battles: int,
     baseline_cache: Path,
     showdown_port: int = DEFAULT_SHOWDOWN_PORT,
+    battle_records_path: Path | None = None,
 ) -> dict[str, Any]:
-    model = load_policy(weights)
+    model = load_policy(weights) if any(mode in POLICY_MODES for mode in modes) else None
 
     team_rng = random.Random(seed)
     team_pairs = [
         (sample_team(team_rng), sample_team(team_rng))
         for _ in range(games)
     ]
-    random.seed(secrets.randbits(64))
+    opponent_rng_seed = (seed ^ 0x9E3779B97F4A7C15) & ((1 << 64) - 1)
     project_revision = _git_revision(ROOT)
     showdown_revision = _git_revision(ROOT.parent / "pokemon-showdown")
     cache_config = {
         "games": games,
         "seed": seed,
+        "opponent_rng_seed": opponent_rng_seed,
         "max_concurrent_battles": max_concurrent_battles,
         "project_commit": project_revision,
         "evaluation_fingerprint": _evaluation_fingerprint(),
@@ -210,48 +369,114 @@ def evaluate_checkpoint(
     cache_key = json.dumps(cache_config, sort_keys=True)
     cache = (
         load_baseline_cache(baseline_cache)
-        if "first_move" in modes
+        if any(mode in STATIC_MODES for mode in modes)
         else {"schema_version": 1, "entries": {}}
     )
     entry = cache["entries"].setdefault(
         cache_key, {"config": cache_config, "opponents": {}}
     )
-    cached_baselines = entry["opponents"]
-    computed_baselines: list[str] = []
-    reused_baselines: list[str] = []
+    cached_baselines = entry.setdefault("scripted_baselines", {})
+    cached_battle_records = entry.setdefault("scripted_battle_records", {})
+    computed_first_move: list[str] = []
+    reused_first_move: list[str] = []
+    computed_scripted: list[str] = []
+    reused_scripted: list[str] = []
     results: dict[str, Any] = {}
+    battle_records: list[dict[str, Any]] = []
     for opponent in opponents:
         mode_results: dict[str, dict[str, Any]] = {}
-        if "first_move" in modes:
-            if opponent in cached_baselines:
-                mode_results["first_move"] = cached_baselines[opponent]
-                reused_baselines.append(opponent)
-            else:
+        for mode in modes:
+            if mode in STATIC_MODES:
+                baseline_key = f"{opponent}:{mode}"
+                if (
+                    baseline_key in cached_baselines
+                    and baseline_key in cached_battle_records
+                ):
+                    mode_results[mode] = cached_baselines[baseline_key]
+                    battle_records.extend(cached_battle_records[baseline_key])
+                    if mode == "first_move":
+                        reused_first_move.append(opponent)
+                    else:
+                        reused_scripted.append(baseline_key)
+                    continue
                 baseline = evaluate_mode(
-                    opponent, None, "first_move", team_pairs, seed,
+                    opponent, None, mode, team_pairs, seed,
+                    opponent_rng_seed,
                     max_concurrent_battles, showdown_port,
                 )
-                mode_results["first_move"] = baseline
-                cached_baselines[opponent] = baseline
-                computed_baselines.append(opponent)
+                baseline_records = baseline.pop("battle_records")
+                mode_results[mode] = baseline
+                cached_baselines[baseline_key] = baseline
+                cached_battle_records[baseline_key] = baseline_records
+                battle_records.extend(baseline_records)
+                if mode == "first_move":
+                    computed_first_move.append(opponent)
+                else:
+                    computed_scripted.append(baseline_key)
                 baseline_cache.parent.mkdir(parents=True, exist_ok=True)
                 baseline_cache.write_text(
                     json.dumps(cache, indent=2) + "\n", encoding="utf-8"
                 )
-        for mode in modes:
-            if mode != "first_move":
-                mode_results[mode] = evaluate_mode(
+            else:
+                mode_result = evaluate_mode(
                     opponent, model, mode, team_pairs, seed,
+                    opponent_rng_seed,
                     max_concurrent_battles, showdown_port,
                 )
+                battle_records.extend(mode_result.pop("battle_records"))
+                mode_results[mode] = mode_result
         results[opponent] = [mode_results[mode] for mode in modes]
+
+    evaluation_id = hashlib.sha256(
+        json.dumps({
+            "weights": str(weights.resolve()),
+            "seed": seed,
+            "opponent_rng_seed": opponent_rng_seed,
+            "evaluation_fingerprint": cache_config["evaluation_fingerprint"],
+            "games": games,
+            "opponents": opponents,
+            "modes": modes,
+            "max_concurrent_battles": max_concurrent_battles,
+        }, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:16]
+    for record in battle_records:
+        record["evaluation_id"] = evaluation_id
+        record["record_id"] = (
+            f"{evaluation_id}:{record['team_pair_id']}:"
+            f"{record['opponent']}:{record['mode']}"
+        )
+        record["weights"] = str(weights.resolve())
+    battle_records.sort(
+        key=lambda result: (
+            result["opponent"], result["mode"], result["team_pair_index"]
+        )
+    )
+    if battle_records_path is not None:
+        write_battle_records(battle_records_path, battle_records)
 
     return {
         "weights": str(weights.resolve()),
         "seed": seed,
+        "opponent_rng_seed": opponent_rng_seed,
+        "seeds": {
+            "team_selection": seed,
+            "sampled_action_base": seed,
+            "python_opponent_rng": opponent_rng_seed,
+            "showdown_rng_controlled": False,
+        },
         "opponents": list(opponents),
         "max_concurrent_battles": max_concurrent_battles,
         "results": results,
+        "battle_records": {
+            "schema_version": 1,
+            "path": (
+                str(battle_records_path.resolve())
+                if battle_records_path is not None
+                else None
+            ),
+            "records": len(battle_records),
+            "team_pair_id_format": "<seed>:<zero-padded-pair-index>",
+        },
         "provenance": {
             "project_commit": project_revision,
             "showdown_commit": showdown_revision,
@@ -259,12 +484,18 @@ def evaluate_checkpoint(
         },
         "first_move_baselines": {
             "cache": str(baseline_cache.resolve()),
-            "computed": computed_baselines,
-            "reused": reused_baselines,
+            "computed": computed_first_move,
+            "reused": reused_first_move,
+        },
+        "scripted_agent_baselines": {
+            "computed": computed_scripted,
+            "reused": reused_scripted,
         },
         "note": (
-            "Team selection is seeded and matched across modes. Showdown battle "
-            "randomness is not guaranteed to be controlled by this seed."
+            "Team selection is seeded and matched across modes. Python opponent "
+            "randomness is reseeded identically for each mode; concurrent battle "
+            "scheduling can affect its draw order. Showdown battle randomness is "
+            "not guaranteed to be controlled by this seed."
         ),
     }
 
@@ -279,6 +510,7 @@ def main() -> None:
     parser.add_argument("--max-concurrent-battles", type=int, default=10)
     parser.add_argument("--baseline-cache", type=Path)
     parser.add_argument("--output-json", type=Path)
+    parser.add_argument("--output-battles-jsonl", type=Path)
     parser.add_argument(
         "--showdown-port", type=int, default=DEFAULT_SHOWDOWN_PORT,
         help="Port of the local Showdown server (default 8000).",
@@ -292,7 +524,17 @@ def main() -> None:
         parser.error(f"checkpoint does not exist: {args.weights}")
 
     seed_all(args.seed)
-    baseline_cache = args.baseline_cache or args.weights.parent / "first_move_baselines.json"
+    baseline_cache = args.baseline_cache or args.weights.parent / "agent_mode_baselines.json"
+    if args.output_battles_jsonl is not None:
+        battle_records_path = args.output_battles_jsonl
+    elif args.output_json is not None:
+        battle_records_path = args.output_json.with_name(
+            f"{args.output_json.stem}.battles.jsonl"
+        )
+    else:
+        battle_records_path = args.weights.parent / (
+            f"evaluation_{args.seed}_{time.time_ns()}.battles.jsonl"
+        )
     report = evaluate_checkpoint(
         args.weights,
         tuple(args.opponents),
@@ -302,6 +544,7 @@ def main() -> None:
         args.max_concurrent_battles,
         baseline_cache,
         args.showdown_port,
+        battle_records_path,
     )
     rendered = json.dumps(report, indent=2)
     print(rendered)
