@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import threading
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from experiments.evaluate import load_baseline_cache
 from experiments.metrics import wilson_interval
-from experiments.run_scale import checkpoint_targets
+from experiments.run_scale import PortPool, checkpoint_targets
 
 
 class WilsonIntervalTests(unittest.TestCase):
@@ -45,6 +46,24 @@ class ExperimentCostControlTests(unittest.TestCase):
             path.write_text('{"schema_version": 2, "entries": {}}', encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_baseline_cache(path)
+
+
+class PortPoolTests(unittest.TestCase):
+    def test_each_port_is_leased_to_one_job_at_a_time(self) -> None:
+        pool = PortPool([8000, 8001])
+        with pool.lease() as first, pool.lease() as second:
+            self.assertEqual({first, second}, {8000, 8001})
+            acquired = threading.Event()
+
+            def third_job() -> None:
+                with pool.lease():
+                    acquired.set()
+
+            worker = threading.Thread(target=third_job)
+            worker.start()
+            self.assertFalse(acquired.wait(0.2), "a busy port was leased twice")
+        self.assertTrue(acquired.wait(5), "a released port was not reused")
+        worker.join()
 
 
 if __name__ == "__main__":

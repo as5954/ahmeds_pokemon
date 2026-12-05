@@ -26,19 +26,36 @@ from gymnasium.spaces import Box
 from poke_env.battle import AbstractBattle
 from poke_env.environment import SinglesEnv, SingleAgentWrapper
 from poke_env.player import RandomPlayer, MaxBasePowerPlayer, SimpleHeuristicsPlayer
+from poke_env.ps_client.server_configuration import ServerConfiguration
 
 from pool import SETS, SPECIES, pack_team, sample_team, static_checks
-from features import N_FEATURES, TEAM_SIZE, bad_matchup, battle_features, seed_all, species
+from features import LEGACY_N_FEATURES, N_FEATURES, TEAM_SIZE, bad_matchup, battle_features, seed_all, species
 from opponents import MixedOpponent, TypeAwarePlayer
-from ppo import ACTION_COUNT, ActorCritic3, choose_action, as_tensors, ppo_update
+from ppo import ACTION_COUNT, ARCHITECTURES, build_model, choose_action, as_tensors, load_policy, ppo_update
 
 FORMAT = 'gen9rl3v3singles'
 MAX_TURNS = 120
+DEFAULT_SHOWDOWN_PORT = 8000
+
+# Reward = change in (our HP fractions - their HP fractions) * hp
+#        + (their faints - our faints) * faint, plus +/-win at the end.
+# 'legacy' (the original): HP/faint shaping can total +/-12, more than the
+# +/-5 for winning, so the agent is paid mostly to win each turn's damage
+# race, and returns of up to +/-17 give the critic very large errors.
+# 'win': winning (+/-1) dominates; HP/faint shaping nets only a few tenths in
+# a typical game, and returns stay within about [-2, 2].
+REWARDS = {
+    'legacy': dict(hp_value=1.0, fainted_value=1.0, victory_value=5.0),
+    'win': dict(hp_value=0.1, fainted_value=0.1, victory_value=1.0),
+}
+# Values a checkpoint saved before these options existed was trained with.
+LEGACY_RESUME_DEFAULTS = dict(architecture='shared', reward='legacy', legacy_features=True)
 
 
 class RichThreeVsThreeEnv(SinglesEnv):
-    def __init__(self, **kwargs):
+    def __init__(self, reward='win', **kwargs):
         super().__init__(**kwargs)
+        self.reward_weights = REWARDS[reward]
         self.observation_spaces = {
             agent: Box(low=-1.0,high=1.0,shape=(N_FEATURES,),dtype=np.float32)
             for agent in self.possible_agents
@@ -48,16 +65,25 @@ class RichThreeVsThreeEnv(SinglesEnv):
         return battle_features(battle)
 
     def calc_reward(self, battle: AbstractBattle) -> float:
-        # Same reward WEIGHTS as previous 2v2, using correct 3-mon team size.
         return self.reward_computing_helper(
-            battle, number_of_pokemons=TEAM_SIZE,
-            hp_value=1.0, fainted_value=1.0, victory_value=5.0
+            battle, number_of_pokemons=TEAM_SIZE, **self.reward_weights
         )
 
 
-def make_env(opponent: str) -> SingleAgentWrapper:
+def server_configuration(port: int = DEFAULT_SHOWDOWN_PORT) -> ServerConfiguration:
+    """Local Showdown server on `port`; port 8000 matches poke-env's default."""
+    return ServerConfiguration(
+        f'ws://localhost:{port}/showdown/websocket',
+        'https://play.pokemonshowdown.com/action.php?',
+    )
+
+
+def make_env(opponent: str, port: int = DEFAULT_SHOWDOWN_PORT,
+             reward: str = 'win') -> SingleAgentWrapper:
     base = RichThreeVsThreeEnv(
+        reward=reward,
         battle_format=FORMAT,
+        server_configuration=server_configuration(port),
         team=pack_team(tuple(SPECIES[:3])),
         choose_on_teampreview=False,
         log_level=40,
@@ -207,27 +233,35 @@ def save_checkpoint(out,model,optimizer,steps,battles,opponent,*,
         'training_elapsed_seconds':training_elapsed_seconds,
         'py_random':random.getstate(),'numpy_random':np.random.get_state(),
         'torch_random':torch.get_rng_state(),
-        'n_features':N_FEATURES,'pool':SPECIES,'format':FORMAT,
+        'n_features':model.input_dim,'pool':SPECIES,'format':FORMAT,
         'resume_config':resume_config,
     },out/'training_checkpoint.pt')
+
+
+def resume_settings(args):
+    """Training settings that must not change when resuming."""
+    return dict(opponent=args.opponent,selfplay_start=args.selfplay_start,
+                historical_prob=args.historical_prob,rollout=args.rollout,
+                lr=args.lr,architecture=args.architecture,reward=args.reward,
+                legacy_features=args.legacy_features)
 
 
 def train(args):
     out=Path(args.output)
     out.mkdir(parents=True,exist_ok=True)
-    model=ActorCritic3()
+    model=build_model(args.architecture,legacy_features=args.legacy_features)
     optimizer=torch.optim.Adam(model.parameters(),lr=args.lr)
     steps=battles=0
     saved_training_seconds=0.0
     ckpt=None
     if args.resume:
         ckpt=torch.load(args.resume,map_location='cpu',weights_only=False)
-        if (ckpt['n_features'],tuple(ckpt['pool']))!=(N_FEATURES,SPECIES):
-            raise ValueError('Cannot resume: observation or Pokemon pool changed.')
-        original=ckpt.get('resume_config',{})
-        current=dict(opponent=args.opponent,selfplay_start=args.selfplay_start,
-                     historical_prob=args.historical_prob,rollout=args.rollout,
-                     lr=args.lr)
+        if (ckpt['n_features'],tuple(ckpt['pool']))!=(model.input_dim,SPECIES):
+            raise ValueError('Cannot resume: observation or Pokemon pool changed '
+                             '(checkpoints from before the damage features need '
+                             '--legacy-features --architecture shared --reward legacy).')
+        original={**LEGACY_RESUME_DEFAULTS,**ckpt.get('resume_config',{})}
+        current=resume_settings(args)
         if original!=current:
             raise ValueError(f'Resume config differs! Saved {original}; now {current}. '
                              'Keep hyperparameters and training mode the same.')
@@ -238,27 +272,25 @@ def train(args):
         if args.steps <= steps:
             raise ValueError(f'Target steps {args.steps} must exceed checkpoint step {steps}.')
         print(f'Resuming at {steps} decisions; a fresh battle starts (simulator states not serialized).',flush=True)
-    resume_config=dict(opponent=args.opponent,selfplay_start=args.selfplay_start,
-                       historical_prob=args.historical_prob,rollout=args.rollout,
-                       lr=args.lr)
+    resume_config=resume_settings(args)
     meta=dict(poke_env='0.16.1',format=FORMAT,pool=list(SPECIES),team_size=3,
-              state_features=N_FEATURES,action_count=ACTION_COUNT,
-              reward=dict(hp=1,faint=1,win=5),
+              state_features=model.input_dim,action_count=ACTION_COUNT,
+              reward=dict(preset=args.reward,**REWARDS[args.reward]),
+              architecture=args.architecture,
               algorithm='our PPO with clipped loss, GAE, legal action masking',
               opponent_sampling='scripted bots + historical frozen PPO snapshots',
               args=vars(args))
     (out/'run_config.json').write_text(json.dumps(meta,indent=2),encoding='utf-8')
-    train_env=make_env('curriculum')
+    train_env=make_env('curriculum',args.showdown_port,args.reward)
     opponents=['random','maxpower','typebot']
     eval_envs={} if args.skip_evaluation else {
-        name:make_env(name) for name in opponents
+        name:make_env(name,args.showdown_port) for name in opponents
     }
     mixer=train_env.opponent
     assert isinstance(mixer,MixedOpponent)
     if ckpt is not None:
         for old_steps,state in ckpt.get('snapshots',[]):
-            m=ActorCritic3();m.load_state_dict(state);m.eval()
-            mixer.snapshots.append((old_steps,m))
+            mixer.snapshots.append((old_steps,load_policy(state)))
         random.setstate(ckpt['py_random'])
         np.random.set_state(ckpt['numpy_random'])
         torch.set_rng_state(ckpt['torch_random'])
@@ -293,7 +325,7 @@ def train(args):
         return obs
     try:
         print(f'3v3: {len(SPECIES)}-Pokemon pool; random teams of 3 each; '
-              f'{N_FEATURES} observation features; {sum(p.numel() for p in model.parameters()):,} '
+              f'{model.input_dim} observation features; {sum(p.numel() for p in model.parameters()):,} '
               f'PPO parameters.',flush=True)
         if steps==0 and not args.skip_evaluation:
             print('Untrained baselines (random legal action agent):',flush=True)
@@ -331,7 +363,8 @@ def train(args):
             last_losses=ppo_update(model,optimizer,batch,bootstrap,
                                    gamma=args.gamma,gae_lambda=args.gae_lambda,
                                    clip=args.clip,epochs=args.epochs,
-                                   minibatch=args.minibatch,entropy_coef=args.entropy)
+                                   minibatch=args.minibatch,entropy_coef=args.entropy,
+                                   max_grad_norm=args.max_grad_norm)
             training_secs+=time.perf_counter()-t0
             elapsed=elapsed_training_seconds()
             eval_due=steps>=next_eval or steps>=args.steps
@@ -420,12 +453,23 @@ def main():
     train_parser.add_argument('--minibatch',type=int,default=64)
     train_parser.add_argument('--entropy',type=float,default=.01)
     train_parser.add_argument('--seed',type=int,default=42)
+    train_parser.add_argument('--architecture',choices=ARCHITECTURES,default='slot',
+                              help="'slot' (default): shared per-move/per-switch scorers; 'separate': flat "
+                                   "actor + separate critic; 'shared': the original single network.")
+    train_parser.add_argument('--reward',choices=tuple(REWARDS),default='win',
+                              help="'win' (default): winning dominates; 'legacy': original hp1/faint1/win5.")
+    train_parser.add_argument('--legacy-features',action='store_true',
+                              help=f'Use only the original {LEGACY_N_FEATURES} features (no damage estimates).')
+    train_parser.add_argument('--max-grad-norm',type=float,default=.5)
     evaluation=sub.add_parser('evaluate',help='Evaluate weights against never-trained fixed baselines')
     evaluation.add_argument('--weights',required=True)
     evaluation.add_argument('--opponent',choices=['random','maxpower','typebot','heuristic'],default='typebot')
     evaluation.add_argument('--battles',type=int,default=200)
     evaluation.add_argument('--seed',type=int,default=2027)
     evaluation.add_argument('--trace-battles',type=int,default=0)
+    for live_command in (check,smoke,train_parser,evaluation):
+        live_command.add_argument('--showdown-port',type=int,default=DEFAULT_SHOWDOWN_PORT,
+                                  help='Port of the local Showdown server (default 8000).')
     args=parser.parse_args()
     if args.command=='info':
         print(json.dumps(dict(**static_checks(),N_FEATURES=N_FEATURES,
@@ -452,7 +496,7 @@ def main():
         return
     seed_all(getattr(args,'seed',42))
     if args.command=='check-pool':
-        env=make_env('random')
+        env=make_env('random',args.showdown_port)
         try:
             for i in range(max(4,args.battles)):
                 ours=tuple(SPECIES[j%len(SPECIES)] for j in range(3*i,3*i+3))
@@ -467,16 +511,14 @@ def main():
         finally:env.close()
         return
     if args.command=='smoke':
-        env=make_env('random')
+        env=make_env('random',args.showdown_port)
         try:
             print(json.dumps(evaluate(env,None,args.battles,verbose=True),indent=2))
         finally:env.close()
         return
     if args.command=='evaluate':
-        model=ActorCritic3()
-        model.load_state_dict(torch.load(args.weights,map_location='cpu',weights_only=True))
-        model.eval()
-        env=make_env(args.opponent)
+        model=load_policy(args.weights)
+        env=make_env(args.opponent,args.showdown_port)
         try:
             print(json.dumps(evaluate(env,model,args.battles,seed=args.seed,
                                       verbose=True,trace=args.trace_battles),indent=2))

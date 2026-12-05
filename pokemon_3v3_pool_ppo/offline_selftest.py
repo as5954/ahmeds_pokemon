@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 from pool import SPECIES, static_checks
-from features import N_FEATURES, battle_features, pokemon_features, POKEMON_WIDTH
-from ppo import ActorCritic3, ACTION_COUNT, ppo_update
+from features import LEGACY_N_FEATURES, MOVE_SLOT_WIDTH, MOVE_SLOTS_START, N_FEATURES, TEAM_SLOT_WIDTH, TEAM_SLOTS_START, battle_features, pokemon_features, POKEMON_WIDTH
+from ppo import ACTION_COUNT, ActorCritic3, SeparateActorCritic, SlotActorCritic, ppo_update
 
 class T(Enum):
     WATER=1; GROUND=2; GRASS=3; FLYING=4; STEEL=5
@@ -75,26 +75,34 @@ def test():
     opp[0].moves=OrderedDict() # Partial information must be legal.
     a=battle_features(b)
     assert a.shape==(N_FEATURES,)
-    net=ActorCritic3()
-    opt=torch.optim.Adam(net.parameters(),lr=3e-4)
-    mask=np.array([True]*3 + [False]*3 + [True]*4 + [False]*16)
-    sample={k:[] for k in ('obs','mask','action','logp','value','reward','done')}
-    for i in range(32):
-        inp=torch.from_numpy(a).float().unsqueeze(0)
-        m=torch.from_numpy(mask).unsqueeze(0)
-        with torch.no_grad():
-            d,v=net(inp,m)
-            action=d.sample()
-        sample['obs'].append(a)
-        sample['mask'].append(mask)
-        sample['action'].append(action.item())
-        sample['logp'].append(d.log_prob(action).item())
-        sample['value'].append(v.item())
-        sample['reward'].append(1.0 if i%4==0 else 0.0)
-        sample['done'].append(i%8==7)
-    result=ppo_update(net,opt,sample,0.0)
-    assert np.isfinite(list(result.values())).all()
+    # Damage estimates (move slots: estimate, KO flag, share of best): the
+    # Water-type user's STAB Waterfall (slot 1) is best, non-STAB Earthquake
+    # (slot 0) does 1/1.5 of it, and Protect (slot 2) does no damage.
+    slots=a[MOVE_SLOTS_START:TEAM_SLOTS_START].reshape(4,MOVE_SLOT_WIDTH)
+    damage=slots[:,MOVE_SLOT_WIDTH-4:MOVE_SLOT_WIDTH-1]
+    assert damage[1,2]==1.0 and abs(damage[0,2]-1/1.5)<1e-5 and damage[2,0]==0.0, damage
+    team=a[TEAM_SLOTS_START:].reshape(3,TEAM_SLOT_WIDTH)
+    assert team[0,0]==1.0 and team[1,3]==1.0 and team[0,3]==0.0, team[:,:4]  # active; can switch in
+    for net in (SlotActorCritic(), SeparateActorCritic(), ActorCritic3(LEGACY_N_FEATURES)):
+        opt=torch.optim.Adam(net.parameters(),lr=3e-4)
+        mask=np.array([True]*3 + [False]*3 + [True]*4 + [False]*16)
+        sample={k:[] for k in ('obs','mask','action','logp','value','reward','done')}
+        for i in range(32):
+            inp=torch.from_numpy(a).float().unsqueeze(0)
+            m=torch.from_numpy(mask).unsqueeze(0)
+            with torch.no_grad():
+                d,v=net(inp,m)
+                action=d.sample()
+            sample['obs'].append(a)
+            sample['mask'].append(mask)
+            sample['action'].append(action.item())
+            sample['logp'].append(d.log_prob(action).item())
+            sample['value'].append(v.item())
+            sample['reward'].append(1.0 if i%4==0 else 0.0)
+            sample['done'].append(i%8==7)
+        result=ppo_update(net,opt,sample,0.0)
+        assert np.isfinite(list(result.values())).all()
     print('OFFLINE CHECKS PASS:',N_FEATURES,'observation features;',
-          sum(p.numel() for p in net.parameters()),'PPO parameters')
+          sum(p.numel() for p in SlotActorCritic().parameters()),'PPO parameters (slot architecture)')
 
 if __name__=='__main__':test()

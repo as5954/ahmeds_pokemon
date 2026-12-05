@@ -24,7 +24,7 @@ PACKAGE = HERE / "pokemon_3v3_pool_ppo"
 sys.path.insert(0, str(PACKAGE if PACKAGE.is_dir() else HERE))
 
 from features import bad_matchup, seed_all, species
-from ppo import ActorCritic3, as_tensors
+from ppo import as_tensors, load_policy
 from prototype_3v3 import describe_action, make_env, reset_teams, step_safely
 
 
@@ -33,9 +33,7 @@ def evaluate_policy(label, weights, opponent, battles, seed, *, first_move_only=
     rng = random.Random(seed)
     model = None
     if not first_move_only:
-        model = ActorCritic3()
-        model.load_state_dict(torch.load(weights, map_location="cpu", weights_only=True))
-        model.eval()
+        model = load_policy(weights)
     stats = Counter()
     slot_choices = Counter()
     species_moves = defaultdict(Counter)

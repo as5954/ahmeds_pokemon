@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "entries": {
+    "{\"evaluation_fingerprint\": \"97c38ccd66d063d4fb4620f0aeba985621af53c8235b9e3257d16ee8f0cf12a5\", \"games\": 500, \"max_concurrent_battles\": 10, \"poke_env\": \"0.16.1\", \"project_commit\": \"fa3de35d8562a596ab73dd94e68f41e8ccf20986\", \"seed\": 2027, \"showdown_commit\": null}": {
+      "config": {
+        "games": 500,
+        "seed": 2027,
+        "max_concurrent_battles": 10,
+        "project_commit": "fa3de35d8562a596ab73dd94e68f41e8ccf20986",
+        "evaluation_fingerprint": "97c38ccd66d063d4fb4620f0aeba985621af53c8235b9e3257d16ee8f0cf12a5",
+        "showdown_commit": null,
+        "poke_env": "0.16.1"
+      },
+      "opponents": {
+        "typebot": {
+          "mode": "first_move",
+          "battles": 500,
+          "wins": 127,
+          "ties": 0,
+          "win_rate": 0.254,
+          "wilson_95": [
+            0.21782025491518664,
+            0.2939309205918972
+          ],
+          "decisions_per_battle": 11.506,
+          "cap_forfeits": 0,
+          "concurrent_battles": 10,
+          "elapsed_seconds": 227.35
+        },
+        "heuristic": {
+          "mode": "first_move",
+          "battles": 500,
+          "wins": 132,
+          "ties": 0,
+          "win_rate": 0.264,
+          "wilson_95": [
+            0.22726783141305193,
+            0.3043308572848008
+          ],
+          "decisions_per_battle": 11.448,
+          "cap_forfeits": 0,
+          "concurrent_battles": 10,
+          "elapsed_seconds": 180.49
+        }
+      }
+    }
+  }
+}
