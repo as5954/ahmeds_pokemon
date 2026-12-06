@@ -18,11 +18,13 @@ from experiments.run_scale import (
     checkpoint_targets,
     evaluation_path_for,
     load_checkpoint_manifest,
+    latest_checkpoint,
     numbered_policy_steps,
     resolve_manifest_checkpoint,
     run_seed,
     training_budget,
 )
+from pokemon_3v3_pool_ppo.prototype_3v3 import prepare_training_logs
 
 
 class WilsonIntervalTests(unittest.TestCase):
@@ -61,6 +63,82 @@ class ExperimentCostControlTests(unittest.TestCase):
             evaluation_path_for(Path("/runs/seed_42"), 1000, "decisions").name,
             "evaluation_000001000decisions.json",
         )
+
+    def test_legacy_checkpoint_is_marked_as_having_inexact_decision_count(self) -> None:
+        with TemporaryDirectory() as directory:
+            output = Path(directory)
+            torch.save({
+                "steps": 1200,
+                "training_elapsed_seconds": 300.0,
+            }, output / "training_checkpoint.pt")
+            checkpoint = latest_checkpoint(output)
+
+        self.assertEqual(checkpoint, (1200, 300.0, False))
+
+    def test_fresh_training_resets_logs_and_resume_trims_post_checkpoint_episodes(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            results = root / "results.csv"
+            metrics = root / "training_metrics.csv"
+            episodes = root / "training_episodes.jsonl"
+            results.write_text("stale result\n", encoding="utf-8")
+            metrics.write_text("stale metrics\n", encoding="utf-8")
+            episodes.write_text(
+                '{"steps":4,"session_id":"old"}\n'
+                '{"steps":8,"session_id":"interrupted"}\n',
+                encoding="utf-8",
+            )
+            result_fields = ["steps", "wins"]
+            metric_fields = ["steps", "entropy"]
+
+            prepare_training_logs(
+                results,
+                metrics,
+                episodes,
+                result_fields,
+                metric_fields,
+                resuming=False,
+            )
+
+            self.assertEqual(results.read_text(encoding="utf-8").splitlines(), [
+                "steps,wins"
+            ])
+            self.assertEqual(metrics.read_text(encoding="utf-8").splitlines(), [
+                "steps,entropy"
+            ])
+            self.assertEqual(episodes.read_text(encoding="utf-8"), "")
+
+            results.write_text("steps,wins\n5,2\n", encoding="utf-8")
+            metrics.write_text("steps,entropy\n5,0.5\n", encoding="utf-8")
+            episodes.write_text(
+                '{"steps":4,"environment_steps":4,"session_id":"kept"}\n'
+                '{"steps":5,"environment_steps":8,"session_id":"discarded"}\n',
+                encoding="utf-8",
+            )
+            prepare_training_logs(
+                results,
+                metrics,
+                episodes,
+                result_fields,
+                metric_fields,
+                resuming=True,
+                checkpoint_steps=5,
+                checkpoint_environment_steps=6,
+            )
+            episode_rows = [
+                json.loads(line)
+                for line in episodes.read_text(encoding="utf-8").splitlines()
+            ]
+            result_contents = results.read_text(encoding="utf-8")
+            metric_contents = metrics.read_text(encoding="utf-8")
+
+        self.assertEqual(result_contents, "steps,wins\n5,2\n")
+        self.assertEqual(metric_contents, "steps,entropy\n5,0.5\n")
+        self.assertEqual(episode_rows, [{
+            "steps": 4,
+            "environment_steps": 4,
+            "session_id": "kept",
+        }])
 
     def test_baseline_cache_starts_empty_and_rejects_unknown_schema(self) -> None:
         with TemporaryDirectory() as directory:
@@ -278,6 +356,7 @@ class CheckpointProvenanceTests(unittest.TestCase):
             torch.save({
                 "steps": 1000,
                 "training_elapsed_seconds": 12.0,
+                "decision_count_exact": True,
             }, output / "training_checkpoint.pt")
             policy = output / "policy_00001000.pt"
             policy.touch()
@@ -384,6 +463,7 @@ class CheckpointProvenanceTests(unittest.TestCase):
                 torch.save({
                     "steps": 10,
                     "training_elapsed_seconds": 2.0,
+                    "decision_count_exact": True,
                 }, output / "training_checkpoint.pt")
                 (output / "policy_00000010.pt").touch()
                 (output / "policy.pt").touch()

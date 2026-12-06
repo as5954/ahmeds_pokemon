@@ -84,7 +84,11 @@ predictions before the update; constant-return batches are recorded as zero.
 opponent mode (including the selected historical snapshot step), explicit
 `won`/`lost` outcomes, battle length, and turn-cap-forfeit status. Changing
 evaluation battle count, seed, or PPO hyperparameters requires keeping the saved
-configuration for a resumed run.
+configuration for a resumed run. Episodes beyond the latest checkpoint are
+trimmed on resume, and each row includes a session ID. Fresh runs reset their
+metrics and episode logs. Wait observations advance the environment but are
+excluded from policy updates and decision statistics; their rewards and
+transitions remain in the return calculation.
 
 ## Checks and other commands
 

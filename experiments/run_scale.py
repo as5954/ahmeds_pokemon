@@ -288,14 +288,15 @@ def evaluation_path_for(output: Path, target: int, target_unit: str) -> Path:
     raise ValueError(f"Unknown training target unit: {target_unit}")
 
 
-def latest_checkpoint(output: Path) -> tuple[int, float]:
+def latest_checkpoint(output: Path) -> tuple[int, float, bool]:
     path = output / "training_checkpoint.pt"
     if not path.is_file():
-        return 0, 0.0
+        return 0, 0.0, True
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     return (
         int(checkpoint["steps"]),
         float(checkpoint.get("training_elapsed_seconds", 0.0)),
+        bool(checkpoint.get("decision_count_exact", False)),
     )
 
 
@@ -503,11 +504,17 @@ def run_seed(
     resume_path = output / "training_checkpoint.pt"
 
     try:
-        saved_steps, saved_elapsed = latest_checkpoint(output)
+        saved_steps, saved_elapsed, decision_count_exact = latest_checkpoint(output)
+        record["decision_count_exact"] = decision_count_exact
         if saved_steps and not args.resume:
             raise ValueError(
                 f"Checkpoint already exists in {output}; pass --resume to continue "
                 "or choose a new --output directory."
+            )
+        if target_unit == "decisions" and saved_steps and not decision_count_exact:
+            raise ValueError(
+                "This checkpoint predates exact wait-step accounting. Start a "
+                "fresh decision-budget run or resume with a time budget."
             )
         checkpoint_manifest = load_checkpoint_manifest(output, target_unit)
         manifest_path = output / "checkpoint_manifest.jsonl"
@@ -617,7 +624,12 @@ def run_seed(
                     )
                     active_log = output / f"train_to_{target_label}.log"
                     shared.run_logged(training_command, active_log)
-                    saved_steps, saved_elapsed = latest_checkpoint(output)
+                    (
+                        saved_steps,
+                        saved_elapsed,
+                        decision_count_exact,
+                    ) = latest_checkpoint(output)
+                    record["decision_count_exact"] = decision_count_exact
                     reached_target = (
                         saved_elapsed >= target
                         if target_unit == "seconds"

@@ -212,10 +212,17 @@ def explained_variance(targets, predictions) -> float:
 def ppo_update(model, optimizer, batch, bootstrap, *, gamma=.99, gae_lambda=.95,
                clip=.2, epochs=4, minibatch=64, entropy_coef=.02,
                value_coef=.5, max_grad_norm=.5):
-    """Run PPO; return sample-averaged losses, KL, clip fraction, and rollout EV."""
+    """Run PPO on decision states while retaining no-op steps for GAE."""
     rewards = np.asarray(batch["reward"], np.float32)
     values = np.asarray(batch["value"], np.float32)
     dones = np.asarray(batch["done"], np.float32)
+    decision_mask = np.asarray(
+        batch.get("decision_mask", np.ones_like(rewards, dtype=bool)),
+        dtype=bool,
+    )
+    decision_indices = np.flatnonzero(decision_mask)
+    if decision_indices.size == 0:
+        raise ValueError("PPO rollout contains no agent decision states")
     adv = np.zeros_like(rewards)
     gae = 0.0
     for i in range(len(rewards) - 1, -1, -1):
@@ -225,21 +232,31 @@ def ppo_update(model, optimizer, batch, bootstrap, *, gamma=.99, gae_lambda=.95,
         gae = delta + gamma * gae_lambda * is_live * gae
         adv[i] = gae
     returns = adv + values
-    ev = explained_variance(returns, values)
+    ev = explained_variance(
+        returns[decision_mask], values[decision_mask]
+    )
 
-    obs = torch.as_tensor(np.stack(batch["obs"]), dtype=torch.float32)
-    masks = torch.as_tensor(np.stack(batch["mask"]), dtype=torch.bool)
-    actions = torch.as_tensor(batch["action"], dtype=torch.long)
-    old_logp = torch.as_tensor(batch["logp"], dtype=torch.float32)
-    returns = torch.as_tensor(returns, dtype=torch.float32)
-    adv = torch.as_tensor(adv, dtype=torch.float32)
+    obs = torch.as_tensor(
+        np.stack(batch["obs"])[decision_mask], dtype=torch.float32
+    )
+    masks = torch.as_tensor(
+        np.stack(batch["mask"])[decision_mask], dtype=torch.bool
+    )
+    actions = torch.as_tensor(
+        np.asarray(batch["action"])[decision_mask], dtype=torch.long
+    )
+    old_logp = torch.as_tensor(
+        np.asarray(batch["logp"])[decision_mask], dtype=torch.float32
+    )
+    returns = torch.as_tensor(returns[decision_mask], dtype=torch.float32)
+    adv = torch.as_tensor(adv[decision_mask], dtype=torch.float32)
     adv = (adv - adv.mean()) / (adv.std(unbiased=False) + 1e-8)
 
     metrics = defaultdict(float)
     optimized_samples = 0
     clipped_samples = 0
     for _ in range(epochs):
-        for indices in torch.randperm(len(rewards)).split(minibatch):
+        for indices in torch.randperm(len(decision_indices)).split(minibatch):
             dist, val = model(obs[indices], masks[indices])
             logp = dist.log_prob(actions[indices])
             ratio = (logp - old_logp[indices]).exp()
@@ -269,6 +286,7 @@ def ppo_update(model, optimizer, batch, bootstrap, *, gamma=.99, gae_lambda=.95,
     }
     result["clip_fraction"] = clipped_samples / max(optimized_samples, 1)
     result["explained_variance"] = ev
+    result["decision_samples"] = int(decision_indices.size)
     return result
 
 

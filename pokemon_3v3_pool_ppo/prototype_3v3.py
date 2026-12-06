@@ -17,6 +17,7 @@ import json
 import os
 import random
 import time
+import uuid
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from gymnasium.spaces import Box
 from poke_env.battle import AbstractBattle
 from poke_env.environment import SinglesEnv, SingleAgentWrapper
 from poke_env.player import RandomPlayer, MaxBasePowerPlayer, SimpleHeuristicsPlayer
+from poke_env.ps_client import AccountConfiguration
 from poke_env.ps_client.server_configuration import ServerConfiguration
 
 from pool import SETS, SPECIES, pack_team, sample_team, static_checks
@@ -79,7 +81,16 @@ def server_configuration(port: int = DEFAULT_SHOWDOWN_PORT) -> ServerConfigurati
 
 
 def make_env(opponent: str, port: int = DEFAULT_SHOWDOWN_PORT,
-             reward: str = 'win') -> SingleAgentWrapper:
+             reward: str = 'win', *,
+             account_configurations: tuple[
+                 AccountConfiguration, AccountConfiguration
+             ] | None = None) -> SingleAgentWrapper:
+    account_kwargs = {}
+    if account_configurations is not None:
+        account_kwargs = {
+            'account_configuration1': account_configurations[0],
+            'account_configuration2': account_configurations[1],
+        }
     base = RichThreeVsThreeEnv(
         reward=reward,
         battle_format=FORMAT,
@@ -89,6 +100,7 @@ def make_env(opponent: str, port: int = DEFAULT_SHOWDOWN_PORT,
         log_level=40,
         open_timeout=10.0,
         challenge_timeout=45.0,
+        **account_kwargs,
     )
     base.agent2.update_team(pack_team(tuple(SPECIES[3:6])))
     opponent_kwargs = dict(battle_format=FORMAT,start_listening=False)
@@ -155,29 +167,42 @@ def evaluate(env, model, games, *, seed=2027, verbose=False, trace=0):
         matchup=f'{ours[0]} vs {theirs[0]}'
         switches=0
         decisions=0
+        wait_steps=0
+        environment_steps=0
         while True:
             b=env.env.battle1
-            action,_,_=choose_action(model,obs,deterministic=True)
             mask=np.asarray(obs['action_mask'],dtype=bool)
+            waiting=bool(b.wait)
+            if waiting:
+                legal=np.flatnonzero(mask)
+                if not len(legal):
+                    raise RuntimeError('Wait observation contains no legal action.')
+                action=int(legal[0])
+                wait_steps+=1
+            else:
+                action,_,_=choose_action(model,obs,deterministic=True)
             if not mask[action]:
                 raise RuntimeError(f'Masked policy selected illegal action {action}')
-            if i<trace:
+            if i<trace and not waiting:
                 print(f'  [game {i+1} turn {b.turn}] {species(b.active_pokemon)} vs '
                       f'{species(b.opponent_active_pokemon)}: {describe_action(b,action)}',flush=True)
-            attack_legal=bool(mask[6:10].any())
-            switch_legal=bool(mask[:6].any())
-            if action<6:
-                if attack_legal:
-                    total['voluntary_switches']+=1
-                    switches+=1
-                else:
-                    total['forced_switches']+=1
-            if bad_matchup(b) and switch_legal and attack_legal:
-                total['bad_opportunities']+=1
-                if action<6:total['bad_switches']+=1
+            if not waiting:
+                attack_legal=bool(mask[6:10].any())
+                switch_legal=bool(mask[:6].any())
+                if action<6:
+                    if attack_legal:
+                        total['voluntary_switches']+=1
+                        switches+=1
+                    else:
+                        total['forced_switches']+=1
+                if bad_matchup(b) and switch_legal and attack_legal:
+                    total['bad_opportunities']+=1
+                    if action<6:total['bad_switches']+=1
             obs,_,done,forced=step_safely(env,action)
             total['cap_forfeits']+=forced
-            decisions+=1
+            environment_steps+=1
+            if not waiting:
+                decisions+=1
             if done: break
         b=env.env.battle1
         win=int(bool(b.won))
@@ -199,6 +224,8 @@ def evaluate(env, model, games, *, seed=2027, verbose=False, trace=0):
         'bad_matchup_switch_rate':total['bad_switches']/max(1,total['bad_opportunities']),
         'bad_opportunities':total['bad_opportunities'],
         'decisions_per_battle':total['decisions']/games,
+        'wait_steps':wait_steps,
+        'environment_steps_per_battle':environment_steps/games,
         'turns_per_battle':total['turns']/games,
         'cap_forfeits':total['cap_forfeits'],
         'battles_per_second':games/max(elapsed,1e-9),
@@ -208,7 +235,12 @@ def evaluate(env, model, games, *, seed=2027, verbose=False, trace=0):
 
 
 def empty_batch():
-    return {x:[] for x in ('obs','mask','action','logp','value','reward','done')}
+    return {
+        x: []
+        for x in (
+            'obs','mask','action','logp','value','reward','done','decision_mask'
+        )
+    }
 
 
 def add_weighted_metrics(totals, total_weight, metrics, weight):
@@ -250,6 +282,54 @@ def ensure_csv_fields(path, fields, *, reset=False):
             temporary.unlink()
 
 
+def truncate_episode_log(path: Path, checkpoint_environment_steps: int) -> None:
+    """Drop complete episode records written after the latest saved checkpoint."""
+    if not path.exists():
+        return
+    temporary = path.with_name(path.name + '.tmp')
+    try:
+        with path.open(encoding='utf-8') as source, temporary.open(
+            'w', encoding='utf-8'
+        ) as destination:
+            for line_number, line in enumerate(source, start=1):
+                record = json.loads(line)
+                if not isinstance(record, dict) or 'steps' not in record:
+                    raise ValueError(
+                        f'Invalid episode record in {path}:{line_number}.'
+                    )
+                record_step = record.get('environment_steps', record['steps'])
+                if int(record_step) <= checkpoint_environment_steps:
+                    destination.write(line if line.endswith('\n') else line + '\n')
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def prepare_training_logs(
+    results: Path,
+    training_metrics: Path,
+    training_episodes: Path,
+    result_fields: list[str],
+    training_fields: list[str],
+    *,
+    resuming: bool,
+    checkpoint_steps: int = 0,
+    checkpoint_environment_steps: int | None = None,
+) -> None:
+    ensure_csv_fields(results, result_fields, reset=not resuming)
+    ensure_csv_fields(training_metrics, training_fields, reset=not resuming)
+    if resuming:
+        truncate_episode_log(
+            training_episodes,
+            checkpoint_steps
+            if checkpoint_environment_steps is None
+            else checkpoint_environment_steps,
+        )
+    else:
+        training_episodes.write_text('', encoding='utf-8')
+
+
 def atomic_torch_save(value,path):
     temporary=path.with_name(path.name+'.tmp')
     try:
@@ -261,7 +341,8 @@ def atomic_torch_save(value,path):
 
 
 def save_checkpoint(out,model,optimizer,steps,battles,opponent,*,
-                    resume_config,training_elapsed_seconds=0.0):
+                    resume_config,training_elapsed_seconds=0.0,
+                    decision_count_exact=True,environment_steps=None):
     out.mkdir(parents=True,exist_ok=True)
     atomic_torch_save(model.state_dict(),out/f'policy_{steps:08d}.pt')
     atomic_torch_save(model.state_dict(),out/'policy.pt')
@@ -269,8 +350,12 @@ def save_checkpoint(out,model,optimizer,steps,battles,opponent,*,
     atomic_torch_save({
         'model':model.state_dict(), 'optimizer':optimizer.state_dict(),
         'steps':steps,'battles':battles,'snapshots':snapshots,
+        'environment_steps':(
+            steps if environment_steps is None else environment_steps
+        ),
         'mode_counts':dict(opponent.mode_counts),
         'training_elapsed_seconds':training_elapsed_seconds,
+        'decision_count_exact':bool(decision_count_exact),
         'py_random':random.getstate(),'numpy_random':np.random.get_state(),
         'torch_random':torch.get_rng_state(),
         'n_features':model.input_dim,'pool':SPECIES,'format':FORMAT,
@@ -366,7 +451,7 @@ def train(args):
     out.mkdir(parents=True,exist_ok=True)
     model=build_model(args.architecture,legacy_features=args.legacy_features)
     optimizer=torch.optim.Adam(model.parameters(),lr=args.lr)
-    steps=battles=0
+    steps=battles=environment_steps=0
     saved_training_seconds=0.0
     ckpt=None
     if args.resume:
@@ -383,16 +468,21 @@ def train(args):
         model.load_state_dict(ckpt['model'])
         optimizer.load_state_dict(ckpt['optimizer'])
         steps,battles=int(ckpt['steps']),int(ckpt['battles'])
+        environment_steps=int(ckpt.get('environment_steps', steps))
         saved_training_seconds=float(ckpt.get('training_elapsed_seconds',0.0))
         if args.steps <= steps:
             raise ValueError(f'Target steps {args.steps} must exceed checkpoint step {steps}.')
         print(f'Resuming at {steps} decisions; a fresh battle starts (simulator states not serialized).',flush=True)
+    decision_count_exact = (
+        ckpt is None or bool(ckpt.get('decision_count_exact', False))
+    )
     resume_config=resume_settings(args)
     snapshots_available=bool(ckpt and ckpt.get('snapshots'))
     meta=dict(poke_env='0.16.1',format=FORMAT,pool=list(SPECIES),team_size=3,
               state_features=model.input_dim,action_count=ACTION_COUNT,
               reward=dict(preset=args.reward,**REWARDS[args.reward]),
               architecture=args.architecture,
+              decision_count_exact=decision_count_exact,
               algorithm='our PPO with clipped loss, GAE, legal action masking',
               opponent_sampling=opponent_sampling_metadata(
                   args,snapshots_available=snapshots_available),
@@ -416,25 +506,35 @@ def train(args):
     fields=['steps','train_battles','train_decisions_per_second',
             'vs_random','vs_maxpower','vs_typebot',
             'typebot_switches_per_battle','typebot_bad_matchup_switch_rate',
-            'typebot_turns_per_battle','typebot_cap_forfeits',
+            'typebot_turns_per_battle','typebot_cap_forfeits','wait_steps',
             'snapshots','train_random','train_maxpower','train_typebot','train_historical',
             'ppo_policy_loss','ppo_value_loss','ppo_entropy','ppo_approx_kl',
             'ppo_clip_fraction','ppo_explained_variance']
     training_metrics=out/'training_metrics.csv'
     training_episodes=out/'training_episodes.jsonl'
     training_fields=[
-        'steps','session_decisions','train_battles','training_elapsed_seconds',
+        'steps','environment_steps','session_decisions','train_battles','training_elapsed_seconds',
         'session_training_seconds','train_decisions_per_second',
         'session_decisions_per_second','evaluation_performed',
         'evaluation_battles_configured','evaluation_seed_configured',
+        'wait_steps','decision_count_exact',
         'train_random','train_maxpower','train_typebot','train_historical',
         'completed_episodes','episode_return_by_opponent',
         'rollout_updates','ppo_policy_loss','ppo_value_loss','ppo_entropy',
         'ppo_approx_kl','ppo_clip_fraction','ppo_explained_variance',
     ]
-    ensure_csv_fields(training_metrics,training_fields)
-    if not args.skip_evaluation:
-        ensure_csv_fields(results,fields,reset=steps==0)
+    is_resuming = ckpt is not None
+    session_id = uuid.uuid4().hex
+    prepare_training_logs(
+        results,
+        training_metrics,
+        training_episodes,
+        fields,
+        training_fields,
+        resuming=is_resuming,
+        checkpoint_steps=steps,
+        checkpoint_environment_steps=environment_steps,
+    )
     session_start_steps=steps
     session_started=0.0
     next_eval=((steps//args.eval_every)+1)*args.eval_every
@@ -448,6 +548,7 @@ def train(args):
     interval_updates=0
     interval_episode_returns=defaultdict(float)
     interval_episode_counts=Counter()
+    interval_wait_steps=0
     eval_metric_totals=defaultdict(float)
     eval_metric_weight=0
     episode_return=0.0
@@ -478,27 +579,49 @@ def train(args):
                (args.time_limit_seconds is None or
                 elapsed_training_seconds()<args.time_limit_seconds)):
             batch=empty_batch()
-            for _ in range(min(args.rollout,args.steps-steps)):
-                action,logp,value=choose_action(model,obs)
+            rollout_decisions=min(args.rollout,args.steps-steps)
+            collected_decisions=0
+            while collected_decisions<rollout_decisions:
+                waiting=bool(train_env.env.battle1.wait)
+                if waiting:
+                    legal_actions=np.flatnonzero(obs['action_mask'])
+                    if not len(legal_actions):
+                        raise RuntimeError('Wait observation contains no legal action.')
+                    action=int(legal_actions[0])
+                    with torch.no_grad():
+                        x,mask=as_tensors(obs)
+                        _,value_tensor=model(x,mask)
+                    logp=0.0
+                    value=float(value_tensor.item())
+                    interval_wait_steps+=1
+                else:
+                    action,logp,value=choose_action(model,obs)
                 batch['obs'].append(obs['observation'].copy())
                 batch['mask'].append(obs['action_mask'].copy())
                 batch['action'].append(action)
                 batch['logp'].append(logp)
                 batch['value'].append(value)
+                batch['decision_mask'].append(not waiting)
                 obs,reward,done,forfeited=step_safely(train_env,action)
+                environment_steps+=1
                 batch['reward'].append(float(reward))
                 batch['done'].append(bool(done))
                 episode_return+=float(reward)
-                episode_decisions+=1
+                episode_decisions+=int(not waiting)
                 episode_forced_forfeit=episode_forced_forfeit or bool(forfeited)
-                steps+=1
+                if not waiting:
+                    steps+=1
+                    collected_decisions+=1
                 if done:
                     battles+=1
                     opponent_mode=mixer.mode
                     interval_episode_returns[opponent_mode]+=episode_return
                     interval_episode_counts[opponent_mode]+=1
                     episode_record={
+                        'session_id':session_id,
+                        'decision_count_exact':decision_count_exact,
                         'steps':steps,
+                        'environment_steps':environment_steps,
                         'session_start_steps':session_start_steps,
                         'opponent_mode':opponent_mode,
                         'historical_snapshot_step':mixer.current_snapshot_step,
@@ -527,12 +650,13 @@ def train(args):
                                       clip=args.clip,epochs=args.epochs,
                                       minibatch=args.minibatch,entropy_coef=args.entropy,
                                       max_grad_norm=args.max_grad_norm)
+            metric_decisions=update_metrics.pop('decision_samples')
             interval_metric_weight=add_weighted_metrics(
                 interval_metric_totals,interval_metric_weight,
-                update_metrics,len(batch['reward']))
+                update_metrics,metric_decisions)
             eval_metric_weight=add_weighted_metrics(
                 eval_metric_totals,eval_metric_weight,
-                update_metrics,len(batch['reward']))
+                update_metrics,metric_decisions)
             interval_updates+=1
             elapsed=elapsed_training_seconds()
             eval_due=steps>=next_eval or steps>=args.steps
@@ -568,6 +692,7 @@ def train(args):
                                  typebot_bad_matchup_switch_rate=metrics['typebot']['bad_matchup_switch_rate'],
                                  typebot_turns_per_battle=metrics['typebot']['turns_per_battle'],
                                  typebot_cap_forfeits=metrics['typebot']['cap_forfeits'],
+                                 wait_steps=metrics['typebot']['wait_steps'],
                                  snapshots=len(mixer.snapshots),
                                  **{f'train_{k}':mixer.mode_counts[k] for k in mixer.mode_counts},
                                  **{f'ppo_{k}':evaluation_metrics.get(k,0.0) for k in
@@ -583,10 +708,13 @@ def train(args):
                     out,model,optimizer,steps,battles,mixer,
                     resume_config=resume_config,
                     training_elapsed_seconds=elapsed,
+                    decision_count_exact=decision_count_exact,
+                    environment_steps=environment_steps,
                 )
                 session_elapsed=max(elapsed-saved_training_seconds,0.0)
                 training_row=dict(
                     steps=steps,
+                    environment_steps=environment_steps,
                     session_decisions=steps-session_start_steps,
                     train_battles=battles,
                     training_elapsed_seconds=round(elapsed,3),
@@ -597,6 +725,8 @@ def train(args):
                     evaluation_performed=bool(eval_due and not args.skip_evaluation),
                     evaluation_battles_configured=args.eval_battles,
                     evaluation_seed_configured=args.eval_seed,
+                    wait_steps=interval_wait_steps,
+                    decision_count_exact=decision_count_exact,
                     completed_episodes=sum(interval_episode_counts.values()),
                     episode_return_by_opponent=json.dumps({
                         mode:{
@@ -621,6 +751,7 @@ def train(args):
                 interval_updates=0
                 interval_episode_returns.clear()
                 interval_episode_counts.clear()
+                interval_wait_steps=0
                 if time_checkpoint_due and next_checkpoint_seconds is not None:
                     while next_checkpoint_seconds<=elapsed:
                         next_checkpoint_seconds+=args.checkpoint_interval_seconds

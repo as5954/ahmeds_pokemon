@@ -13,6 +13,7 @@ import random
 import subprocess
 import sys
 import time
+import uuid
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from poke_env.player import (
     RandomPlayer,
     SimpleHeuristicsPlayer,
 )
+from poke_env.ps_client import AccountConfiguration
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "pokemon_3v3_pool_ppo"
@@ -68,11 +70,35 @@ def _evaluation_fingerprint() -> str:
         PACKAGE / "pool.py",
         PACKAGE / "features.py",
         PACKAGE / "opponents.py",
+        PACKAGE / "ppo.py",
         PACKAGE / "prototype_3v3.py",
+        ROOT / "experiments" / "metrics.py",
     ):
         digest.update(path.name.encode("utf-8"))
         digest.update(path.read_bytes())
     return digest.hexdigest()
+
+
+def _working_tree_dirty(path: Path) -> bool | None:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(path), "status", "--porcelain"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return bool(result.stdout.strip())
+
+
+def _evaluation_account_configurations() -> tuple[
+    AccountConfiguration, AccountConfiguration
+]:
+    return (
+        AccountConfiguration(f"eval{uuid.uuid4().hex[:12]}", None),
+        AccountConfiguration(f"eval{uuid.uuid4().hex[:12]}", None),
+    )
 
 
 def load_baseline_cache(path: Path) -> dict[str, Any]:
@@ -97,18 +123,22 @@ def _select_action(
     scripted_player: Any = None,
 ) -> int:
     mask = np.asarray(observation["action_mask"], dtype=bool)
+    legal_actions = np.flatnonzero(mask)
+    if not legal_actions.size:
+        raise ValueError("No legal actions in observation")
+    if battle is not None and bool(getattr(battle, "wait", False)):
+        return int(legal_actions[0])
     if mode == "first_move":
         legal_attacks = np.flatnonzero(mask[6:10])
         if legal_attacks.size:
             return int(legal_attacks[0] + 6)
-        legal_actions = np.flatnonzero(mask)
-        if not legal_actions.size:
-            raise ValueError("No legal actions in observation")
         return int(legal_actions[0])
 
     if mode in SCRIPTED_MODES:
         if battle is None or scripted_player is None:
             raise ValueError(f"Mode {mode!r} requires a battle and scripted player")
+        if legal_actions.size == 1:
+            return int(legal_actions[0])
         order = (
             typebot_order(scripted_player, battle)
             if mode == "typebot"
@@ -145,13 +175,9 @@ def _make_scripted_player(mode: str) -> Any:
     return player_type(battle_format=FORMAT, start_listening=False)
 
 
-def _status_or_setup(move: Any) -> bool:
+def _is_status_move(move: Any) -> bool:
     category = getattr(getattr(move, "category", None), "name", "")
-    return (
-        category.upper() == "STATUS"
-        or bool(getattr(move, "self_boost", None))
-        or bool(getattr(move, "boosts", None))
-    )
+    return category.upper() == "STATUS"
 
 
 def _action_move(battle: Any, action: int) -> Any | None:
@@ -185,7 +211,14 @@ def evaluate_mode(
     np.random.seed(opponent_rng_seed & 0xFFFFFFFF)
     # PokeEnv's SingleAgentWrapper supports one active battle per environment.
     # Run independent environments concurrently instead of changing poke-env internals.
-    envs = [make_env(opponent, showdown_port) for _ in range(worker_count)]
+    envs = [
+        make_env(
+            opponent,
+            showdown_port,
+            account_configurations=_evaluation_account_configurations(),
+        )
+        for _ in range(worker_count)
+    ]
     scripted_players = [
         _make_scripted_player(mode) if mode in SCRIPTED_MODES else None
         for _ in range(worker_count)
@@ -206,6 +239,7 @@ def evaluate_mode(
             )
             decisions = 0
             action_summary: Counter[str] = Counter()
+            wait_steps = 0
             slot0_legal = 0
             slot0_selected = 0
             voluntary_switches = 0
@@ -219,6 +253,7 @@ def evaluate_mode(
                 action_seed = seed + game_index * 1_000_003 + decisions
                 mask = np.asarray(observation["action_mask"], dtype=bool)
                 battle = env.env.battle1
+                waiting = bool(getattr(battle, "wait", False))
                 action = _select_action(
                     model,
                     observation,
@@ -229,27 +264,31 @@ def evaluate_mode(
                 )
                 if not 0 <= action < len(mask) or not mask[action]:
                     raise RuntimeError(f"{mode} selected illegal action {action}")
-                action_summary[describe_action(battle, action)] += 1
-                slot0_legal += int(len(mask) > 6 and bool(mask[6]))
-                slot0_selected += int(action == 6)
-                has_legal_move = bool(np.any(mask[6:10]))
-                has_legal_switch = bool(np.any(mask[:6]))
-                if action < 6:
-                    if has_legal_move:
-                        voluntary_switches += 1
-                    else:
-                        forced_switches += 1
-                in_bad_matchup = bad_matchup(battle)
-                if in_bad_matchup and has_legal_move and has_legal_switch:
-                    bad_matchup_opportunities += 1
-                    bad_matchup_switches += int(action < 6)
-                move = _action_move(battle, action)
-                if move is not None and _status_or_setup(move):
-                    battle_status_setup_moves[move.id] += 1
+                if waiting:
+                    wait_steps += 1
+                else:
+                    action_summary[describe_action(battle, action)] += 1
+                    slot0_legal += int(len(mask) > 6 and bool(mask[6]))
+                    slot0_selected += int(action == 6)
+                    has_legal_move = bool(np.any(mask[6:10]))
+                    has_legal_switch = bool(np.any(mask[:6]))
+                    if action < 6:
+                        if has_legal_move:
+                            voluntary_switches += 1
+                        else:
+                            forced_switches += 1
+                    in_bad_matchup = bad_matchup(battle)
+                    if in_bad_matchup and has_legal_move and has_legal_switch:
+                        bad_matchup_opportunities += 1
+                        bad_matchup_switches += int(action < 6)
+                    move = _action_move(battle, action)
+                    if move is not None and _is_status_move(move):
+                        battle_status_setup_moves[move.id] += 1
                 observation, _, done, forced_forfeit = step_safely(env, action)
                 stats["cap_forfeits"] += forced_forfeit
                 cap_forfeit = cap_forfeit or bool(forced_forfeit)
-                decisions += 1
+                if not waiting:
+                    decisions += 1
 
             battle = env.env.battle1
             won = bool(battle.won)
@@ -271,6 +310,8 @@ def evaluate_mode(
                 "winner": "agent" if won else "opponent" if lost else "tie",
                 "turns": int(battle.turn),
                 "decisions": decisions,
+                "environment_steps": decisions + wait_steps,
+                "wait_steps": wait_steps,
                 "action_summary": dict(sorted(action_summary.items())),
                 "slot0_legal_decisions": slot0_legal,
                 "slot0_selected_decisions": slot0_selected,
@@ -319,6 +360,9 @@ def evaluate_mode(
         "win_rate": wins / games,
         "wilson_95": [low, high],
         "decisions_per_battle": stats["decisions"] / games,
+        "wait_steps": sum(
+            record["wait_steps"] for record in battle_records
+        ),
         "cap_forfeits": stats["cap_forfeits"],
         "status_setup_move_counts": dict(sorted(status_setup_moves.items())),
         "concurrent_battles": worker_count,
@@ -336,7 +380,7 @@ def write_battle_records(path: Path, records: list[dict[str, Any]]) -> None:
 
 
 def evaluate_checkpoint(
-    weights: Path,
+    weights: Path | None,
     opponents: tuple[str, ...],
     modes: tuple[str, ...],
     games: int,
@@ -346,7 +390,12 @@ def evaluate_checkpoint(
     showdown_port: int = DEFAULT_SHOWDOWN_PORT,
     battle_records_path: Path | None = None,
 ) -> dict[str, Any]:
-    model = load_policy(weights) if any(mode in POLICY_MODES for mode in modes) else None
+    uses_policy = any(mode in POLICY_MODES for mode in modes)
+    if uses_policy and weights is None:
+        raise ValueError("A checkpoint is required for greedy or sampled modes.")
+    if weights is not None and not weights.is_file():
+        raise FileNotFoundError(f"Checkpoint does not exist: {weights}")
+    model = load_policy(weights) if uses_policy and weights is not None else None
 
     team_rng = random.Random(seed)
     team_pairs = [
@@ -356,13 +405,14 @@ def evaluate_checkpoint(
     opponent_rng_seed = (seed ^ 0x9E3779B97F4A7C15) & ((1 << 64) - 1)
     project_revision = _git_revision(ROOT)
     showdown_revision = _git_revision(ROOT.parent / "pokemon-showdown")
+    evaluation_fingerprint = _evaluation_fingerprint()
     cache_config = {
         "games": games,
         "seed": seed,
         "opponent_rng_seed": opponent_rng_seed,
         "max_concurrent_battles": max_concurrent_battles,
         "project_commit": project_revision,
-        "evaluation_fingerprint": _evaluation_fingerprint(),
+        "evaluation_fingerprint": evaluation_fingerprint,
         "showdown_commit": showdown_revision,
         "poke_env": "0.16.1",
     }
@@ -429,7 +479,7 @@ def evaluate_checkpoint(
 
     evaluation_id = hashlib.sha256(
         json.dumps({
-            "weights": str(weights.resolve()),
+            "weights": str(weights.resolve()) if weights is not None else None,
             "seed": seed,
             "opponent_rng_seed": opponent_rng_seed,
             "evaluation_fingerprint": cache_config["evaluation_fingerprint"],
@@ -445,7 +495,7 @@ def evaluate_checkpoint(
             f"{evaluation_id}:{record['team_pair_id']}:"
             f"{record['opponent']}:{record['mode']}"
         )
-        record["weights"] = str(weights.resolve())
+        record["weights"] = str(weights.resolve()) if weights is not None else None
     battle_records.sort(
         key=lambda result: (
             result["opponent"], result["mode"], result["team_pair_index"]
@@ -455,7 +505,7 @@ def evaluate_checkpoint(
         write_battle_records(battle_records_path, battle_records)
 
     return {
-        "weights": str(weights.resolve()),
+        "weights": str(weights.resolve()) if weights is not None else None,
         "seed": seed,
         "opponent_rng_seed": opponent_rng_seed,
         "seeds": {
@@ -479,7 +529,9 @@ def evaluate_checkpoint(
         },
         "provenance": {
             "project_commit": project_revision,
+            "project_working_tree_dirty": _working_tree_dirty(ROOT),
             "showdown_commit": showdown_revision,
+            "evaluation_fingerprint": evaluation_fingerprint,
             "poke_env": "0.16.1",
         },
         "first_move_baselines": {
@@ -502,7 +554,11 @@ def evaluate_checkpoint(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--weights", type=Path, required=True)
+    parser.add_argument(
+        "--weights",
+        type=Path,
+        help="Required for greedy/sampled modes; omit for bot-only comparisons.",
+    )
     parser.add_argument("--opponents", nargs="+", choices=OPPONENTS, default=["typebot", "heuristic"])
     parser.add_argument("--modes", nargs="+", choices=MODES, default=list(MODES))
     parser.add_argument("--battles", type=int, default=500)
@@ -520,11 +576,21 @@ def main() -> None:
         parser.error("--battles must be positive")
     if args.max_concurrent_battles < 1:
         parser.error("--max-concurrent-battles must be positive")
-    if not args.weights.is_file():
+    if any(mode in POLICY_MODES for mode in args.modes) and args.weights is None:
+        parser.error("--weights is required when using greedy or sampled modes")
+    if args.weights is not None and not args.weights.is_file():
         parser.error(f"checkpoint does not exist: {args.weights}")
 
     seed_all(args.seed)
-    baseline_cache = args.baseline_cache or args.weights.parent / "agent_mode_baselines.json"
+    output_parent = (
+        args.output_json.parent
+        if args.output_json is not None
+        else Path.cwd()
+    )
+    weights_parent = args.weights.parent if args.weights is not None else output_parent
+    baseline_cache = (
+        args.baseline_cache or weights_parent / "agent_mode_baselines.json"
+    )
     if args.output_battles_jsonl is not None:
         battle_records_path = args.output_battles_jsonl
     elif args.output_json is not None:
@@ -532,7 +598,7 @@ def main() -> None:
             f"{args.output_json.stem}.battles.jsonl"
         )
     else:
-        battle_records_path = args.weights.parent / (
+        battle_records_path = weights_parent / (
             f"evaluation_{args.seed}_{time.time_ns()}.battles.jsonl"
         )
     report = evaluate_checkpoint(

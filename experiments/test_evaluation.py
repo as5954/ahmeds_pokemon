@@ -11,10 +11,12 @@ import numpy as np
 
 from experiments.evaluate import (
     _select_action,
+    _evaluation_account_configurations,
     evaluate_checkpoint,
     evaluate_mode,
     write_battle_records,
 )
+from poke_env.ps_client import AccountConfiguration
 
 
 class EvaluationBattleRecordTests(unittest.TestCase):
@@ -24,7 +26,9 @@ class EvaluationBattleRecordTests(unittest.TestCase):
             lost=False,
             turn=0,
             active_pokemon=SimpleNamespace(moves={}),
+            opponent_active_pokemon=None,
             available_moves=[],
+            wait=False,
         )
         env = SimpleNamespace(env=SimpleNamespace(battle1=battle), close=lambda: None)
 
@@ -67,6 +71,7 @@ class EvaluationBattleRecordTests(unittest.TestCase):
         self.assertEqual(record["slot0_legal_decisions"], 1)
         self.assertEqual(record["slot0_selected_decisions"], 1)
         self.assertEqual(record["slot0_selection_rate"], 1.0)
+        self.assertEqual(record["wait_steps"], 0)
 
     def test_action_statistics_track_opportunities_and_move_usage(self) -> None:
         move = SimpleNamespace(
@@ -81,6 +86,7 @@ class EvaluationBattleRecordTests(unittest.TestCase):
             turn=0,
             active_pokemon=SimpleNamespace(moves={"spore": move}),
             available_moves=[move],
+            wait=False,
         )
         env = SimpleNamespace(env=SimpleNamespace(battle1=battle), close=lambda: None)
         actions = iter([0, 6, 6])
@@ -127,6 +133,132 @@ class EvaluationBattleRecordTests(unittest.TestCase):
         self.assertEqual(record["bad_matchup_opportunities"], 3)
         self.assertEqual(record["bad_matchup_switches"], 1)
         self.assertEqual(record["status_setup_move_counts"], {"spore": 2})
+
+    def test_wait_turns_bypass_bots_and_are_excluded_from_action_statistics(self) -> None:
+        battle = SimpleNamespace(
+            won=False,
+            lost=False,
+            turn=0,
+            active_pokemon=SimpleNamespace(moves={}),
+            opponent_active_pokemon=None,
+            available_moves=[],
+            wait=True,
+        )
+        env = SimpleNamespace(env=SimpleNamespace(battle1=battle), close=lambda: None)
+        step_count = 0
+
+        def reset_teams(_env, *, ours, theirs):
+            return {
+                "action_mask": np.asarray(
+                    [1] + [0] * 25, dtype=bool
+                )
+            }, None, ours, theirs
+
+        def step_safely(_env, action):
+            nonlocal step_count
+            if battle.wait:
+                self.assertEqual(action, 0)
+            step_count += 1
+            battle.turn = step_count
+            if step_count == 1:
+                battle.wait = False
+                return {
+                    "action_mask": np.ones(26, dtype=bool)
+                }, 0.0, False, 0
+            return {
+                "action_mask": np.ones(26, dtype=bool)
+            }, 0.0, True, 0
+
+        with (
+            patch("experiments.evaluate.make_env", return_value=env),
+            patch("experiments.evaluate.reset_teams", side_effect=reset_teams),
+            patch("experiments.evaluate.step_safely", side_effect=step_safely),
+        ):
+            result = evaluate_mode(
+                "typebot",
+                None,
+                "first_move",
+                [(("A", "B", "C"), ("D", "E", "F"))],
+                seed=1,
+                opponent_rng_seed=2,
+                max_concurrent_battles=1,
+            )
+
+        record = result["battle_records"][0]
+        self.assertEqual(result["wait_steps"], 1)
+        self.assertEqual(record["decisions"], 1)
+        self.assertEqual(record["environment_steps"], 2)
+        self.assertEqual(record["wait_steps"], 1)
+        self.assertEqual(record["action_summary"], {"MOVE?": 1})
+        self.assertEqual(record["forced_switches"], 0)
+
+    def test_each_evaluation_gets_distinct_explicit_poke_env_usernames(self) -> None:
+        first = _evaluation_account_configurations()
+        second = _evaluation_account_configurations()
+        names = [account.username for account in (*first, *second)]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertTrue(all(len(name) <= 18 for name in names))
+
+    def test_make_env_uses_the_unique_account_configurations(self) -> None:
+        from prototype_3v3 import make_env
+
+        accounts = (
+            AccountConfiguration("eval-account-a", None),
+            AccountConfiguration("eval-account-b", None),
+        )
+        base = SimpleNamespace(agent2=SimpleNamespace(update_team=lambda _team: None))
+        with (
+            patch("prototype_3v3.RichThreeVsThreeEnv", return_value=base) as create_env,
+            patch("prototype_3v3.SingleAgentWrapper", return_value="wrapped"),
+        ):
+            wrapped = make_env("typebot", account_configurations=accounts)
+
+        self.assertEqual(wrapped, "wrapped")
+        self.assertEqual(create_env.call_args.kwargs["account_configuration1"], accounts[0])
+        self.assertEqual(create_env.call_args.kwargs["account_configuration2"], accounts[1])
+
+    def test_bot_action_uses_only_legal_option_without_calling_bot(self) -> None:
+        observation = {
+            "action_mask": np.asarray([0, 0, 1] + [0] * 23, dtype=bool)
+        }
+        player = SimpleNamespace(
+            choose_move=lambda _battle: self.fail("bot should not be called")
+        )
+        self.assertEqual(
+            _select_action(
+                None, observation, "heuristic", 0, object(), player
+            ),
+            2,
+        )
+
+    def test_wait_state_bypasses_bot_even_if_placeholder_mask_has_many_actions(self) -> None:
+        observation = {"action_mask": np.ones(26, dtype=bool)}
+        battle = SimpleNamespace(wait=True)
+        player = SimpleNamespace(
+            choose_move=lambda _battle: self.fail("bot should not be called")
+        )
+        self.assertEqual(
+            _select_action(
+                None, observation, "heuristic", 0, battle, player
+            ),
+            0,
+        )
+
+    def test_status_move_classifier_does_not_count_self_lowering_attacks(self) -> None:
+        from experiments.evaluate import _is_status_move
+
+        attack = SimpleNamespace(
+            category=SimpleNamespace(name="PHYSICAL"),
+            self_boost={"atk": -1},
+            boosts=None,
+        )
+        status = SimpleNamespace(
+            category=SimpleNamespace(name="STATUS"),
+            self_boost=None,
+            boosts=None,
+        )
+        self.assertFalse(_is_status_move(attack))
+        self.assertTrue(_is_status_move(status))
 
     def test_scripted_mode_orders_are_converted_to_environment_actions(self) -> None:
         battle = object()
@@ -234,6 +366,69 @@ class EvaluationBattleRecordTests(unittest.TestCase):
             for row in rows
         ))
         self.assertTrue(rows[0]["weights"].endswith("policy.pt"))
+
+    def test_bot_only_evaluation_needs_no_checkpoint_and_records_code_fingerprint(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache_path = root / "baselines.json"
+            records_path = root / "battles.jsonl"
+
+            def fake_evaluate_mode(
+                opponent, _model, mode, _pairs, seed, opponent_rng_seed,
+                _concurrency, _port,
+            ):
+                return {
+                    "mode": mode,
+                    "battles": 1,
+                    "wins": 0,
+                    "ties": 0,
+                    "win_rate": 0.0,
+                    "wilson_95": [0.0, 0.8],
+                    "decisions_per_battle": 1.0,
+                    "cap_forfeits": 0,
+                    "wait_steps": 0,
+                    "concurrent_battles": 1,
+                    "elapsed_seconds": 0.1,
+                    "battle_records": [{
+                        "team_pair_index": 0,
+                        "team_pair_id": f"{seed}:000000",
+                        "team_seed": seed,
+                        "opponent_rng_seed": opponent_rng_seed,
+                        "opponent": opponent,
+                        "mode": mode,
+                        "winner": "opponent",
+                    }],
+                }
+
+            with (
+                patch("experiments.evaluate._git_revision", return_value="revision"),
+                patch(
+                    "experiments.evaluate._working_tree_dirty", return_value=True
+                ),
+                patch(
+                    "experiments.evaluate.evaluate_mode",
+                    side_effect=fake_evaluate_mode,
+                ),
+                patch(
+                    "experiments.evaluate.load_policy",
+                    side_effect=AssertionError("bot-only eval must not load weights"),
+                ),
+            ):
+                report = evaluate_checkpoint(
+                    None,
+                    ("typebot",),
+                    ("typebot",),
+                    1,
+                    2027,
+                    1,
+                    cache_path,
+                    battle_records_path=records_path,
+                )
+
+        self.assertIsNone(report["weights"])
+        self.assertEqual(report["battle_records"]["records"], 1)
+        self.assertEqual(report["provenance"]["project_working_tree_dirty"], True)
+        self.assertTrue(report["provenance"]["evaluation_fingerprint"])
 
 
 if __name__ == "__main__":

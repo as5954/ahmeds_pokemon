@@ -88,6 +88,9 @@ recorded in the experiment config and must remain unchanged when resuming.
 Time budgets accumulate training time across resumes; decision budgets use
 cumulative decisions. The trainer saves atomically and starts a new battle
 after resuming; simulator state is not checkpointed.
+Checkpoints created before exact wait-step accounting lack an exact cumulative
+decision count. They can be resumed with a time budget, but a decision-budget
+run requires a fresh checkpoint.
 Each seed also writes `training_metrics.csv` at checkpoint boundaries, even
 when the timed runner skips evaluation. PPO metrics summarize updates since
 the previous row; decision rates distinguish cumulative run throughput from
@@ -101,6 +104,9 @@ targets is recorded as zero.
 return, opponent mode, historical snapshot step when applicable, length,
 explicit `won`/`lost` outcomes, and turn-cap forfeit status. Fixed evaluations
 remain the preferred evidence for opponent comparisons.
+On resume, episode rows beyond the saved checkpoint are removed before new
+rows are appended; each row also carries a session ID. Fresh runs reset their
+metrics and episode logs rather than mixing them with an earlier run.
 `checkpoint_manifest.jsonl` records each time or decision target's numbered
 policy and measured training time. Existing evaluation JSONs remain authoritative for
 which policy was actually tested. If a resumed legacy run has neither a
@@ -131,13 +137,32 @@ one compact battle record per opponent/mode/team pair to a sibling
 `*.battles.jsonl` file (or to `--output-battles-jsonl` when specified). The
 stable `team_pair_id` joins the same seeded teams across modes; rows include
 the team-selection seed, sampled-action seed base, Python opponent RNG seed,
-winner, turns, action-count summary, slot-0 legal/selected counts, voluntary
-and forced switches, status/setup move counts, and bad-matchup switch counts.
-The Python opponent RNG is reseeded
-for each mode, but concurrent scheduling can change draw order and Showdown's
+winner, turns, environment wait-step count, action-count summary, slot-0
+legal/selected counts, voluntary and forced switches, status/setup move counts,
+and bad-matchup switch counts.
+Wait observations are handled as no-ops and excluded from agent decision and
+switch statistics. PPO updates retain wait transitions for return propagation
+but optimize and report metrics only on actual decision states. Status/setup
+counts include status-category moves and do not misclassify self-lowering
+attacks.
+The Python opponent RNG is reseeded for each mode, but concurrent scheduling
+can change draw order and Showdown's
 own battle randomness is not guaranteed to be controlled by the seed. Treat
 team-pair matching as useful pairing, not an exact replay guarantee.
 Evaluation is limited to teams drawn from the fixed twelve-species pool.
+Evaluation JSON also stores the evaluation-code fingerprint and whether the
+project working tree was dirty. Bot-only matchups can omit `--weights`; greedy
+and sampled modes still require a checkpoint.
+
+Before a campaign, run the live integration smoke check against the local
+Showdown server. It plays two battles for each evaluator mode against both
+typebot and heuristic opponents, and does not train:
+
+```bash
+python experiments/live_evaluation_smoke.py \
+  --weights runs/experiments/my_4seeds/seed_42/policy.pt \
+  --showdown-port 8000
+```
 
 ## Recorded results
 
