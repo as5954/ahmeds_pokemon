@@ -99,6 +99,11 @@ def make_env(opponent: str, port: int = DEFAULT_SHOWDOWN_PORT,
         choose_on_teampreview=False,
         log_level=40,
         open_timeout=10.0,
+        # Showdown runs on this machine, so keepalive pings only add a failure
+        # mode: a stall over 20 s (busy CPU, slow shared disk) closed the
+        # connection and left training waiting forever. A server that really
+        # exits still closes the socket, which poke-env notices.
+        ping_interval=None,
         challenge_timeout=45.0,
         **account_kwargs,
     )
@@ -307,7 +312,7 @@ def truncate_episode_log(path: Path, checkpoint_environment_steps: int) -> None:
 
 
 def prepare_training_logs(
-    results: Path,
+    results: Path | None,
     training_metrics: Path,
     training_episodes: Path,
     result_fields: list[str],
@@ -317,7 +322,10 @@ def prepare_training_logs(
     checkpoint_steps: int = 0,
     checkpoint_environment_steps: int | None = None,
 ) -> None:
-    ensure_csv_fields(results, result_fields, reset=not resuming)
+    # results is None when the trainer's own evaluations are off
+    # (experiments/run_scale.py): run_scale.py then writes results.csv itself.
+    if results is not None:
+        ensure_csv_fields(results, result_fields, reset=not resuming)
     ensure_csv_fields(training_metrics, training_fields, reset=not resuming)
     if resuming:
         truncate_episode_log(
@@ -526,7 +534,7 @@ def train(args):
     is_resuming = ckpt is not None
     session_id = uuid.uuid4().hex
     prepare_training_logs(
-        results,
+        None if args.skip_evaluation else results,
         training_metrics,
         training_episodes,
         fields,

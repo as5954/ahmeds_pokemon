@@ -1,0 +1,3 @@
+Host: garlick  Node: v22.20.0  Output: runs/experiments/shared_20261208_155856
+Showdown servers ready on ports [8000, 8001, 8002, 8003]
+seed 42: failed

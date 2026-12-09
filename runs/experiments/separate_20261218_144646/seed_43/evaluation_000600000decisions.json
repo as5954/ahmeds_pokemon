@@ -1,0 +1,143 @@
+{
+  "weights": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/separate_20261218_144646/seed_43/policy_00600000.pt",
+  "seed": 2027,
+  "opponent_rng_seed": 11400714819323198462,
+  "seeds": {
+    "team_selection": 2027,
+    "sampled_action_base": 2027,
+    "python_opponent_rng": 11400714819323198462,
+    "showdown_rng_controlled": false
+  },
+  "opponents": [
+    "typebot",
+    "heuristic"
+  ],
+  "max_concurrent_battles": 4,
+  "results": {
+    "typebot": [
+      {
+        "mode": "greedy",
+        "battles": 100,
+        "wins": 47,
+        "ties": 0,
+        "win_rate": 0.47,
+        "wilson_95": [
+          0.3751081795934127,
+          0.5671114302990063
+        ],
+        "decisions_per_battle": 11.42,
+        "wait_steps": 164,
+        "cap_forfeits": 0,
+        "status_setup_move_counts": {
+          "roost": 33,
+          "slackoff": 1,
+          "spore": 18,
+          "swordsdance": 7,
+          "synthesis": 105,
+          "willowisp": 6
+        },
+        "concurrent_battles": 4,
+        "elapsed_seconds": 40.04
+      },
+      {
+        "mode": "sampled",
+        "battles": 100,
+        "wins": 46,
+        "ties": 0,
+        "win_rate": 0.46,
+        "wilson_95": [
+          0.36560808309024106,
+          0.5573513967663177
+        ],
+        "decisions_per_battle": 10.94,
+        "wait_steps": 164,
+        "cap_forfeits": 0,
+        "status_setup_move_counts": {
+          "protect": 1,
+          "roost": 13,
+          "slackoff": 1,
+          "spore": 21,
+          "swordsdance": 10,
+          "synthesis": 76,
+          "willowisp": 9
+        },
+        "concurrent_battles": 4,
+        "elapsed_seconds": 40.92
+      }
+    ],
+    "heuristic": [
+      {
+        "mode": "greedy",
+        "battles": 100,
+        "wins": 53,
+        "ties": 0,
+        "win_rate": 0.53,
+        "wilson_95": [
+          0.4328885697009936,
+          0.6248918204065872
+        ],
+        "decisions_per_battle": 11.36,
+        "wait_steps": 179,
+        "cap_forfeits": 0,
+        "status_setup_move_counts": {
+          "roost": 26,
+          "slackoff": 1,
+          "spore": 12,
+          "swordsdance": 6,
+          "synthesis": 93,
+          "willowisp": 38
+        },
+        "concurrent_battles": 4,
+        "elapsed_seconds": 42.49
+      },
+      {
+        "mode": "sampled",
+        "battles": 100,
+        "wins": 48,
+        "ties": 0,
+        "win_rate": 0.48,
+        "wilson_95": [
+          0.384645517580519,
+          0.5768342223477603
+        ],
+        "decisions_per_battle": 10.75,
+        "wait_steps": 178,
+        "cap_forfeits": 0,
+        "status_setup_move_counts": {
+          "protect": 3,
+          "roost": 18,
+          "slackoff": 2,
+          "spore": 19,
+          "swordsdance": 10,
+          "synthesis": 73,
+          "willowisp": 5
+        },
+        "concurrent_battles": 4,
+        "elapsed_seconds": 40.47
+      }
+    ]
+  },
+  "battle_records": {
+    "schema_version": 1,
+    "path": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/separate_20261218_144646/seed_43/evaluation_000600000decisions.battles.jsonl",
+    "records": 400,
+    "team_pair_id_format": "<seed>:<zero-padded-pair-index>"
+  },
+  "provenance": {
+    "project_commit": null,
+    "project_working_tree_dirty": null,
+    "showdown_commit": null,
+    "evaluation_fingerprint": "681cb0c4da52d48a458a701c2c948030cde9bfe2de3ae23126cc006cb594c5a7",
+    "poke_env": "0.16.1"
+  },
+  "first_move_baselines": {
+    "cache": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/separate_20261218_144646/agent_mode_baselines.json",
+    "computed": [],
+    "reused": []
+  },
+  "scripted_agent_baselines": {
+    "computed": [],
+    "reused": []
+  },
+  "note": "Team selection is seeded and matched across modes. Python opponent randomness is reseeded identically for each mode; concurrent battle scheduling can affect its draw order. Showdown battle randomness is not guaranteed to be controlled by this seed."
+}

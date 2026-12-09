@@ -1,0 +1,6 @@
+Resuming at 400000 decisions; a fresh battle starts (simulator states not serialized).
+3v3: 12-Pokemon pool; random teams of 3 each; 3267 observation features; 1,853,699 PPO parameters.
+/mnt/vurm/homes/homes/spf35/ahmed_pokemon/.venv/lib/python3.12/site-packages/torch/autograd/graph.py:1113: UserWarning: CUDA initialization: The NVIDIA driver on your system is too old (found version 12080). Please update your GPU driver by downloading and installing a new version from the URL: http://www.nvidia.com/Download/index.aspx Alternatively, go to: https://pytorch.org to install a PyTorch version that has been compiled with your version of the CUDA driver. (Triggered internally at /__w/pytorch/pytorch/c10/cuda/CUDAFunctions.cpp:119.)
+  return Variable._execution_engine.run_backward(  # Calls into the C++ engine to run the backward pass
+Checkpoint saved at 425000 decisions / 325.1 training minutes.
+Finished. Checkpoints: /mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/slot_20261208_165622/seed_42/policy_*.pt; logs: /mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/slot_20261208_165622/seed_42/results.csv; elapsed 19503.8s.

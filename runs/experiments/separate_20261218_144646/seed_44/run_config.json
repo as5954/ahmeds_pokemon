@@ -1,0 +1,77 @@
+{
+  "poke_env": "0.16.1",
+  "format": "gen9rl3v3singles",
+  "pool": [
+    "swampert",
+    "corviknight",
+    "meowscarada",
+    "magnezone",
+    "garchomp",
+    "rotomwash",
+    "skeledirge",
+    "greattusk",
+    "dragapult",
+    "primarina",
+    "amoonguss",
+    "kingambit"
+  ],
+  "team_size": 3,
+  "state_features": 3267,
+  "action_count": 26,
+  "reward": {
+    "preset": "win",
+    "hp_value": 0.1,
+    "fainted_value": 0.1,
+    "victory_value": 1.0
+  },
+  "architecture": "separate",
+  "decision_count_exact": true,
+  "algorithm": "our PPO with clipped loss, GAE, legal action masking",
+  "opponent_sampling": {
+    "strategy": "curriculum",
+    "base_scripted_probabilities": {
+      "random": 0.2,
+      "maxpower": 0.3,
+      "typebot": 0.5
+    },
+    "selection_unit": "battle",
+    "historical_self_play": {
+      "configured": false,
+      "start_step": null,
+      "probability_after_start": 0.0,
+      "requires_snapshot": false,
+      "snapshot_available_at_resume": false,
+      "snapshot_generation_enabled": false,
+      "may_occur_before_target": false
+    }
+  },
+  "args": {
+    "command": "train",
+    "steps": 1000000,
+    "rollout": 256,
+    "eval_every": 9223372036854775807,
+    "eval_battles": 60,
+    "eval_seed": 2027,
+    "time_limit_seconds": null,
+    "checkpoint_interval_seconds": null,
+    "skip_evaluation": true,
+    "output": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/separate_20261218_144646/seed_44",
+    "resume": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/separate_20261218_144646/seed_44/training_checkpoint.pt",
+    "opponent": "curriculum",
+    "selfplay_start": 9223372036854775807,
+    "historical_prob": 0.35,
+    "lr": 0.0003,
+    "gamma": 0.99,
+    "gae_lambda": 0.95,
+    "clip": 0.2,
+    "epochs": 4,
+    "minibatch": 64,
+    "entropy": 0.01,
+    "seed": 44,
+    "architecture": "separate",
+    "reward": "win",
+    "legacy_features": false,
+    "max_grad_norm": 0.5,
+    "showdown_port": 8300
+  }
+}

@@ -1,0 +1,117 @@
+RESTORE CHATROOM: lobby
+RESTORE CHATROOM: staff
+
+[1795957147454] CRASH: Error: listen EINVAL: invalid argument /mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/logs/repl/app
+    at Server.setupListenHandle [as _listen2] (node:net:2368:21)
+    at listenInCluster (node:net:2499:12)
+    at Server.listen (node:net:2641:5)
+    at Object.start (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/lib/repl.ts:158:11)
+    at Object.startGlobal (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/lib/repl.ts:199:15)
+    at /mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/server/index.ts:181:7
+
+
+[1795957147541] CRASH: Error: listen EINVAL: invalid argument /mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/logs/repl/verifier-1351951
+    at Server.setupListenHandle [as _listen2] (node:net:2368:21)
+    at listenInCluster (node:net:2499:12)
+    at Server.listen (node:net:2641:5)
+    at Object.start (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/lib/repl.js:167:14)
+    at QueryProcessManager.startRepl (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/lib/process-manager.js:461:22)
+    at Object.<anonymous> (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/server/verifier.js:72:6)
+    at Module._compile (node:internal/modules/cjs/loader:1968:14)
+    at Object..js (node:internal/modules/cjs/loader:2108:10)
+    at Module.load (node:internal/modules/cjs/loader:1690:32)
+    at Module._load (node:internal/modules/cjs/loader:1480:12)
+
+
+[1795957147555] CRASH: Error: listen EINVAL: invalid argument /mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/logs/repl/friends-1351953
+    at Server.setupListenHandle [as _listen2] (node:net:2368:21)
+    at listenInCluster (node:net:2499:12)
+    at Server.listen (node:net:2641:5)
+    at Object.start (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/lib/repl.js:167:14)
+    at QueryProcessManager.startRepl (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/lib/process-manager.js:461:22)
+    at Object.<anonymous> (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/server/friends.js:407:6)
+    at Module._compile (node:internal/modules/cjs/loader:1968:14)
+    at Object..js (node:internal/modules/cjs/loader:2108:10)
+    at Module.load (node:internal/modules/cjs/loader:1690:32)
+    at Module._load (node:internal/modules/cjs/loader:1480:12)
+
+
+[1795957147568] CRASH: Error: listen EINVAL: invalid argument /mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/logs/repl/abusemonitor-remote-1351960
+    at Server.setupListenHandle [as _listen2] (node:net:2368:21)
+    at listenInCluster (node:net:2499:12)
+    at Server.listen (node:net:2641:5)
+    at Object.start (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/lib/repl.js:167:14)
+    at QueryProcessManager.startRepl (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/lib/process-manager.js:461:22)
+    at Object.<anonymous> (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/server/artemis/remote.js:215:6)
+    at Module._compile (node:internal/modules/cjs/loader:1968:14)
+    at Object..js (node:internal/modules/cjs/loader:2108:10)
+    at Module.load (node:internal/modules/cjs/loader:1690:32)
+    at Module._load (node:internal/modules/cjs/loader:1480:12)
+
+Worker 1 now listening on 0.0.0.0:18001
+Test your server at http://localhost:18001
+
+[1795957147737] CRASH: Error: listen EINVAL: invalid argument /mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/logs/repl/abusemonitor-local-1351954
+    at Server.setupListenHandle [as _listen2] (node:net:2368:21)
+    at listenInCluster (node:net:2499:12)
+    at Server.listen (node:net:2641:5)
+    at Object.start (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/lib/repl.js:167:14)
+    at StreamProcessManager.startRepl (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/lib/process-manager.js:461:22)
+    at Object.<anonymous> (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/server/artemis/local.js:213:6)
+    at Module._compile (node:internal/modules/cjs/loader:1968:14)
+    at Object..js (node:internal/modules/cjs/loader:2108:10)
+    at Module.load (node:internal/modules/cjs/loader:1690:32)
+    at Module._load (node:internal/modules/cjs/loader:1480:12)
+
+
+[1795957147846] CRASH: Error: listen EINVAL: invalid argument /mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/logs/repl/sim-1351950
+    at Server.setupListenHandle [as _listen2] (node:net:2368:21)
+    at listenInCluster (node:net:2499:12)
+    at Server.listen (node:net:2641:5)
+    at Object.start (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/lib/repl.ts:158:11)
+    at StreamProcessManager.startRepl (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/lib/process-manager.ts:530:8)
+    at Object.<anonymous> (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/server/room-battle.ts:1425:5)
+    at Module._compile (node:internal/modules/cjs/loader:1968:14)
+    at Object..js (node:internal/modules/cjs/loader:2108:10)
+    at Module.load (node:internal/modules/cjs/loader:1690:32)
+    at Module._load (node:internal/modules/cjs/loader:1480:12)
+
+
+[1795957148557] CRASH: Error: listen EINVAL: invalid argument /mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/logs/repl/team-validator-1351952
+    at Server.setupListenHandle [as _listen2] (node:net:2368:21)
+    at listenInCluster (node:net:2499:12)
+    at Server.listen (node:net:2641:5)
+    at Object.start (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/lib/repl.js:167:14)
+    at QueryProcessManager.startRepl (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/lib/process-manager.js:461:22)
+    at Object.<anonymous> (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/server/team-validator-async.js:117:6)
+    at Module._compile (node:internal/modules/cjs/loader:1968:14)
+    at Object..js (node:internal/modules/cjs/loader:2108:10)
+    at Module.load (node:internal/modules/cjs/loader:1690:32)
+    at Module._load (node:internal/modules/cjs/loader:1480:12)
+
+
+[1795957153411] CRASH: Error: listen EINVAL: invalid argument /mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/logs/repl/battlesearch-1352240
+    at Server.setupListenHandle [as _listen2] (node:net:2368:21)
+    at listenInCluster (node:net:2499:12)
+    at Server.listen (node:net:2641:5)
+    at Object.start (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/lib/repl.js:167:14)
+    at QueryProcessManager.startRepl (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/lib/process-manager.js:461:22)
+    at Object.<anonymous> (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/server/chat-plugins/battlesearch.js:473:6)
+    at Module._compile (node:internal/modules/cjs/loader:1968:14)
+    at Object..js (node:internal/modules/cjs/loader:2108:10)
+    at Module.load (node:internal/modules/cjs/loader:1690:32)
+    at Module._load (node:internal/modules/cjs/loader:1480:12)
+
+
+[1795957154056] CRASH: Error: listen EINVAL: invalid argument /mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/logs/repl/dexsearch-1352246
+    at Server.setupListenHandle [as _listen2] (node:net:2368:21)
+    at listenInCluster (node:net:2499:12)
+    at Server.listen (node:net:2641:5)
+    at Object.start (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/lib/repl.js:167:14)
+    at QueryProcessManager.startRepl (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/lib/process-manager.js:461:22)
+    at Object.<anonymous> (/mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_smoke_test/.showdown-czd0kcuo/18001/dist/server/chat-plugins/datasearch.js:3104:6)
+    at Module._compile (node:internal/modules/cjs/loader:1968:14)
+    at Object..js (node:internal/modules/cjs/loader:2108:10)
+    at Module.load (node:internal/modules/cjs/loader:1690:32)
+    at Module._load (node:internal/modules/cjs/loader:1480:12)
+

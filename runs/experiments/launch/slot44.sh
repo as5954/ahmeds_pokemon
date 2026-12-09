@@ -1,0 +1,14 @@
+#!/bin/bash
+# Started by experiments/launch_report_runs.sh on 2026-12-18 14:46:52 on ogg
+cd "/homes/spf35/ahmed_pokemon"
+[ -f "/homes/spf35/.smtp_env" ] && . "/homes/spf35/.smtp_env"
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+export CUDA_VISIBLE_DEVICES=""
+export PATH="/homes/spf35/ahmed_pokemon/node-v22.20.0-linux-x64/bin:$PATH"
+source .venv/bin/activate
+NICE=0 bash experiments/cluster_run.sh --architecture slot --seeds 44 --full-eval-seeds 44 --total-decisions 1000000 --checkpoint-decisions 25000 --max-concurrent-battles 4 --servers 2 --base-port 8700 --output runs/experiments/slot_20261208_165622 --resume --notify-email spf35@bath.ac.uk --on-finish kill-session 2>&1 | tee -a "runs/experiments/launch/slot44.log"
+status=${PIPESTATUS[0]}
+echo "[slot44 finished with exit code $status at $(date '+%Y-%m-%d %H:%M')]" | tee -a "runs/experiments/launch/slot44.log"
+# Success: the session closes. Failure: it stays open so the error can be read.
+[ "$status" -eq 0 ] && exit 0
+exec bash

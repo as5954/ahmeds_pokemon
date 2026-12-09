@@ -1,0 +1,6 @@
+{"checkpoint": "policy_00005376.pt", "decisions": 5376, "target_seconds": 300, "target_unit": "seconds", "time_source": "trainer_checkpoint", "training_seconds": 300.02622126601636}
+{"checkpoint": "policy_00009984.pt", "decisions": 9984, "target_seconds": 600, "target_unit": "seconds", "time_source": "trainer_checkpoint", "training_seconds": 605.6408983692527}
+{"checkpoint": "policy_00016384.pt", "decisions": 16384, "target_seconds": 900, "target_unit": "seconds", "time_source": "trainer_checkpoint", "training_seconds": 914.1480193696916}
+{"checkpoint": "policy_00021760.pt", "decisions": 21760, "target_seconds": 1200, "target_unit": "seconds", "time_source": "trainer_checkpoint", "training_seconds": 1209.7930227871984}
+{"checkpoint": "policy_00027136.pt", "decisions": 27136, "target_seconds": 1500, "target_unit": "seconds", "time_source": "trainer_checkpoint", "training_seconds": 1509.837346483022}
+{"checkpoint": "policy_00032512.pt", "decisions": 32512, "target_seconds": 1800, "target_unit": "seconds", "time_source": "trainer_checkpoint", "training_seconds": 1818.175681879744}

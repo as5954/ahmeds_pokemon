@@ -1,0 +1,13 @@
+RESTORE CHATROOM: lobby
+RESTORE CHATROOM: staff
+Could not start REPL server "app": socket file disappeared before chmod
+Could not start REPL server "verifier-3401721": socket file disappeared before chmod
+Could not start REPL server "friends-3401723": socket file disappeared before chmod
+Could not start REPL server "sim-3401720": socket file disappeared before chmod
+Could not start REPL server "abusemonitor-local-3401729": socket file disappeared before chmod
+Worker 1 now listening on 0.0.0.0:8000
+Test your server at http://localhost:8000
+Could not start REPL server "team-validator-3401722": socket file disappeared before chmod
+Could not start REPL server "battlesearch-3402035": socket file disappeared before chmod
+Could not start REPL server "dexsearch-3402041": socket file disappeared before chmod
+[slow battle] 2158ms - >start {"formatid":"gen9rl3v3singles","roomid":"battle-gen9rl3v3singles-1","rated":""}

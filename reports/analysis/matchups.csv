@@ -1,0 +1,3 @@
+opponent,team_pairings,attempts_per_pairing,never_won,always_won,slot_never_won,slot_always_won,mean_win_rate
+typebot,500,8,0.102,0.134,0.234,0.426,0.542
+heuristic,500,8,0.102,0.136,0.25,0.452,0.53975
