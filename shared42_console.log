@@ -1,0 +1,6 @@
+Host: garlick  Node: v22.20.0  Output: runs/experiments/run_20261208_220345
+Showdown servers ready on ports [8200, 8201]
+seed 42: completed
+Completed 1/1 seeds; log: /mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/shared_20261208_155856/experiment_log.jsonl
+Sent notification email to spf35@bath.ac.uk
+Ending session: tmux kill-session

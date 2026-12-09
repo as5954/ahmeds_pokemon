@@ -17,7 +17,6 @@ Thumbs.db
 .env
 .env.*
 !.env.example
-*.log
 *.showdown-*
 
 # Keep Node.js dependency trees out of source control, including vendored Showdown.

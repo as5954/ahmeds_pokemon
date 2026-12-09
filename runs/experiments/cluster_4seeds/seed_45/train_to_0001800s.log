@@ -1,0 +1,4 @@
+Resuming at 37120 decisions; a fresh battle starts (simulator states not serialized).
+3v3: 12-Pokemon pool; random teams of 3 each; 3267 observation features; 1,853,699 PPO parameters.
+Checkpoint saved at 44544 decisions / 30.2 training minutes.
+Finished. Checkpoints: /mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_4seeds/seed_45/policy_*.pt; logs: /mnt/vurm/homes/homes/spf35/ahmeds_pokemon/runs/experiments/cluster_4seeds/seed_45/results.csv; elapsed 1810.0s.

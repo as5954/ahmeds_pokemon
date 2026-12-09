@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +15,7 @@ from experiments.evaluate import load_baseline_cache
 from experiments.metrics import wilson_interval
 from experiments.run_scale import (
     PortPool,
+    ProcessStalled,
     SharedState,
     checkpoint_from_evaluation,
     checkpoint_targets,
@@ -22,6 +25,7 @@ from experiments.run_scale import (
     numbered_policy_steps,
     resolve_manifest_checkpoint,
     run_seed,
+    run_training,
     training_budget,
 )
 from pokemon_3v3_pool_ppo.prototype_3v3 import prepare_training_logs
@@ -458,7 +462,7 @@ class CheckpointProvenanceTests(unittest.TestCase):
             shared = SharedState([8000])
             captured_commands = []
 
-            def fake_run_logged(command, _log_path):
+            def fake_run_logged(command, _log_path, **_watch):
                 captured_commands.append(command)
                 torch.save({
                     "steps": 10,
@@ -509,6 +513,93 @@ class CheckpointProvenanceTests(unittest.TestCase):
         ):
             self.assertEqual(command[command.index(flag) + 1], value)
         self.assertNotIn("--time-limit-seconds", command)
+
+
+class WatchdogTests(unittest.TestCase):
+    IDLE_CHILD = [sys.executable, "-c", "import time; time.sleep(60)"]
+
+    def test_process_without_progress_is_stopped(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            shared = SharedState([8000])
+            try:
+                with patch("experiments.run_scale.WATCH_INTERVAL_SECONDS", 0.1):
+                    started = time.monotonic()
+                    with self.assertRaisesRegex(ProcessStalled, "no training battle"):
+                        shared.run_logged(
+                            self.IDLE_CHILD, root / "child.log",
+                            progress_file=root / "episodes.jsonl", stall_seconds=1,
+                        )
+                self.assertLess(time.monotonic() - started, 20)
+                self.assertEqual(shared._children, set())
+            finally:
+                shared.evaluations.shutdown(wait=True)
+
+    def test_process_over_time_limit_is_stopped(self) -> None:
+        with TemporaryDirectory() as directory:
+            shared = SharedState([8000])
+            try:
+                with patch("experiments.run_scale.WATCH_INTERVAL_SECONDS", 0.1):
+                    with self.assertRaisesRegex(ProcessStalled, "still running"):
+                        shared.run_logged(
+                            self.IDLE_CHILD, Path(directory) / "child.log",
+                            timeout_seconds=1,
+                        )
+            finally:
+                shared.evaluations.shutdown(wait=True)
+
+    def test_stalled_trainer_restarts_from_latest_checkpoint(self) -> None:
+        with TemporaryDirectory() as directory:
+            output = Path(directory)
+            torch.save({"steps": 25000, "training_elapsed_seconds": 900.0,
+                        "decision_count_exact": True},
+                       output / "training_checkpoint.pt")
+            log_path = output / "train_to_000050000decisions.log"
+            commands = []
+
+            def stall_once(command, log, **_watch):
+                commands.append(command)
+                log.write_text("partial output\n", encoding="utf-8")
+                if len(commands) == 1:
+                    raise ProcessStalled("no training battle finished for 10 min")
+
+            shared = SharedState([8000])
+            record: dict = {}
+            try:
+                with patch.object(shared, "run_logged", side_effect=stall_once):
+                    run_training(
+                        SimpleNamespace(stall_minutes=10, stall_restarts=3), shared, 7,
+                        ["trainer", "--steps", "50000"], log_path, output,
+                        output / "training_checkpoint.pt", record,
+                    )
+            finally:
+                shared.evaluations.shutdown(wait=True)
+
+        self.assertNotIn("--resume", commands[0])
+        self.assertEqual(commands[1][-2:], ["--resume", str(output / "training_checkpoint.pt")])
+        self.assertEqual(record["trainer_restarts"][0]["resumed_from_decisions"], 25000)
+        self.assertTrue(record["trainer_restarts"][0]["stalled_log"].endswith(".stalled1.log"))
+
+    def test_seed_fails_after_restart_limit(self) -> None:
+        with TemporaryDirectory() as directory:
+            output = Path(directory)
+            log_path = output / "train.log"
+
+            def always_stall(_command, log, **_watch):
+                log.write_text("", encoding="utf-8")
+                raise ProcessStalled("no training battle finished for 10 min")
+
+            shared = SharedState([8000])
+            try:
+                with patch.object(shared, "run_logged", side_effect=always_stall):
+                    with self.assertRaisesRegex(ProcessStalled, "gave up after 2 restarts"):
+                        run_training(
+                            SimpleNamespace(stall_minutes=10, stall_restarts=2), shared, 7,
+                            ["trainer"], log_path, output, output / "ckpt.pt", {},
+                        )
+            finally:
+                shared.evaluations.shutdown(wait=True)
+            self.assertTrue((output / "train.stalled2.log").exists())
 
 
 class PortPoolTests(unittest.TestCase):

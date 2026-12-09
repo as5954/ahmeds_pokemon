@@ -1,0 +1,4 @@
+Host: garlick  Node: v22.20.0  Output: runs/experiments/speedtest_20261208_154225
+Showdown servers ready on ports [8100]
+seed 42: completed
+Completed 1/1 seeds; log: /mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/speedtest_20261208_154225/experiment_log.jsonl

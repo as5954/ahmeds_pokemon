@@ -14,16 +14,20 @@ import os
 import queue
 import shutil
 import signal
+import smtplib
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timezone
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -47,6 +51,46 @@ PPO_DEFAULTS = {
 }
 CHECKPOINT_EVAL_MODES = ("greedy", "sampled")
 CHECKPOINT_EVAL_OPPONENTS = ("typebot", "heuristic")
+# poke-env waits without a timeout for battle messages, so a lost message
+# leaves a trainer or evaluator idle forever. These limits detect that.
+WATCH_INTERVAL_SECONDS = 30
+DEFAULT_STALL_MINUTES = 10
+DEFAULT_STALL_RESTARTS = 3
+DEFAULT_EVAL_TIMEOUT_MINUTES = 180
+
+
+class ProcessStalled(RuntimeError):
+    """A trainer or evaluator made no progress in time and was stopped."""
+
+
+def stop_child(process: subprocess.Popen[str]) -> None:
+    process.terminate()
+    try:
+        process.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def watch_problem(
+    started: float,
+    progress_file: Path | None,
+    stall_seconds: float,
+    timeout_seconds: float,
+) -> str | None:
+    """Why a running process should be stopped, or None if it is healthy."""
+    now = time.time()
+    if timeout_seconds and now - started > timeout_seconds:
+        return f"still running after {(now - started) / 60:.0f} min"
+    if progress_file is not None and stall_seconds:
+        last = started  # An older file is from before this process started.
+        try:
+            last = max(last, progress_file.stat().st_mtime)
+        except OSError:
+            pass
+        if now - last > stall_seconds:
+            return f"no training battle finished for {(now - last) / 60:.0f} min"
+    return None
 
 
 def git_revision(path: Path) -> str | None:
@@ -98,7 +142,20 @@ class SharedState:
         self._children: set[subprocess.Popen[str]] = set()
         self._children_lock = threading.Lock()
 
-    def run_logged(self, command: list[str], log_path: Path) -> None:
+    def run_logged(
+        self,
+        command: list[str],
+        log_path: Path,
+        *,
+        progress_file: Path | None = None,
+        stall_seconds: float = 0.0,
+        timeout_seconds: float = 0.0,
+    ) -> None:
+        """Run command with output to log_path.
+
+        Raises ProcessStalled after stopping the process if progress_file goes
+        unchanged for stall_seconds, or the process outlives timeout_seconds.
+        """
         with log_path.open("w", encoding="utf-8") as log:
             with self._children_lock:
                 if self._stopping:
@@ -112,8 +169,19 @@ class SharedState:
                     text=True,
                 )
                 self._children.add(process)
+            started = time.time()
             try:
-                return_code = process.wait()
+                while True:
+                    try:
+                        return_code = process.wait(timeout=WATCH_INTERVAL_SECONDS)
+                        break
+                    except subprocess.TimeoutExpired:
+                        problem = watch_problem(
+                            started, progress_file, stall_seconds, timeout_seconds
+                        )
+                        if problem:
+                            stop_child(process)
+                            raise ProcessStalled(problem) from None
             finally:
                 with self._children_lock:
                     self._children.discard(process)
@@ -409,6 +477,70 @@ def evaluation_command(
     ]
 
 
+def run_training(
+    args: argparse.Namespace,
+    shared: SharedState,
+    seed: int,
+    command: list[str],
+    log_path: Path,
+    output: Path,
+    resume_path: Path,
+    record: dict[str, Any],
+) -> None:
+    """Run one trainer segment; if it stalls, restart from the last checkpoint."""
+    stall_minutes = getattr(args, "stall_minutes", DEFAULT_STALL_MINUTES)
+    restarts = getattr(args, "stall_restarts", DEFAULT_STALL_RESTARTS)
+    watch: dict[str, Any] = {}
+    if stall_minutes > 0:
+        watch = {
+            "progress_file": output / "training_episodes.jsonl",
+            "stall_seconds": stall_minutes * 60,
+        }
+    for attempt in range(1, restarts + 2):
+        try:
+            shared.run_logged(command, log_path, **watch)
+            return
+        except ProcessStalled as error:
+            if attempt > restarts:
+                raise ProcessStalled(
+                    f"{error}; gave up after {restarts} restarts"
+                ) from error
+            stalled_log = log_path.with_name(f"{log_path.stem}.stalled{attempt}.log")
+            log_path.replace(stalled_log)
+            saved_steps = latest_checkpoint(output)[0]
+            if saved_steps and "--resume" not in command:
+                command = [*command, "--resume", str(resume_path)]
+            record.setdefault("trainer_restarts", []).append({
+                "at": datetime.now(timezone.utc).isoformat(),
+                "reason": str(error),
+                "resumed_from_decisions": saved_steps,
+                "stalled_log": str(stalled_log),
+            })
+            print(
+                f"seed {seed}: trainer stopped ({error}); restarting from "
+                f"{saved_steps:,} decisions [restart {attempt} of {restarts}]",
+                flush=True,
+            )
+
+
+def run_evaluation(
+    args: argparse.Namespace,
+    shared: SharedState,
+    command: list[str],
+    log_path: Path,
+) -> None:
+    """Run an evaluator; if it exceeds the time limit, retry it once."""
+    minutes = getattr(args, "eval_timeout_minutes", DEFAULT_EVAL_TIMEOUT_MINUTES)
+    watch = {"timeout_seconds": minutes * 60} if minutes > 0 else {}
+    try:
+        shared.run_logged(command, log_path, **watch)
+    except ProcessStalled as error:
+        log_path.replace(log_path.with_name(f"{log_path.stem}.timedout.log"))
+        print(f"{log_path.parent.name} {log_path.name}: {error}; retrying once",
+              flush=True)
+        shared.run_logged(command, log_path, **watch)
+
+
 def run_checkpoint_evaluation(
     args: argparse.Namespace,
     shared: SharedState,
@@ -427,7 +559,9 @@ def run_checkpoint_evaluation(
     )
     with cache_lock:
         with shared.ports.lease() as port:
-            shared.run_logged(
+            run_evaluation(
+                args,
+                shared,
                 evaluation_command(
                     args,
                     weights,
@@ -623,7 +757,10 @@ def run_seed(
                         else f"{target:09d}decisions"
                     )
                     active_log = output / f"train_to_{target_label}.log"
-                    shared.run_logged(training_command, active_log)
+                    run_training(
+                        args, shared, seed, training_command, active_log,
+                        output, resume_path, record,
+                    )
                     (
                         saved_steps,
                         saved_elapsed,
@@ -778,7 +915,9 @@ def run_seed(
             evaluation_path = output / "evaluation_final.json"
             active_log = output / "evaluation_final.log"
             with shared.baseline_cache_lock, shared.ports.lease() as port:
-                shared.run_logged(
+                run_evaluation(
+                    args,
+                    shared,
                     evaluation_command(
                         args,
                         final_weights,
@@ -809,6 +948,82 @@ def run_seed(
         append_jsonl(run_root / "experiment_log.jsonl", record, shared.log_lock)
     print(f"seed {seed}: {record['status']}", flush=True)
     return record["status"] == "completed"
+
+
+def send_notification_email(to_address: str, subject: str, body: str) -> None:
+    """Send a plain-text email using SMTP settings from the environment.
+
+    Needs SMTP_USER and SMTP_PASSWORD; SMTP_HOST (default smtp.gmail.com),
+    SMTP_PORT (default 587, or 465 for implicit TLS) and SMTP_FROM are optional.
+    Never raises: a failed email must not hide the training result.
+    """
+    user = os.environ.get("SMTP_USER")
+    password = os.environ.get("SMTP_PASSWORD")
+    if not user or not password:
+        print("SMTP_USER/SMTP_PASSWORD not set; skipping notification email", flush=True)
+        return
+    host = os.environ.get("SMTP_HOST", "smtp.gmail.com")
+    port = int(os.environ.get("SMTP_PORT", "587"))
+    message = EmailMessage()
+    message["From"] = os.environ.get("SMTP_FROM", user)
+    message["To"] = to_address
+    message["Subject"] = subject
+    message.set_content(body)
+    try:
+        if port == 465:
+            smtp: smtplib.SMTP = smtplib.SMTP_SSL(host, port, timeout=60)
+        else:
+            smtp = smtplib.SMTP(host, port, timeout=60)
+        with smtp:
+            if port != 465:
+                smtp.starttls()
+            smtp.login(user, password)
+            smtp.send_message(message)
+        print(f"Sent notification email to {to_address}", flush=True)
+    except (OSError, smtplib.SMTPException) as error:
+        print(f"Could not send notification email: {error}", flush=True)
+
+
+def end_session(mode: str) -> None:
+    """Close the tmux/screen session this runs in, or power off the machine."""
+    if mode == "none":
+        return
+    if mode == "shutdown":
+        # -n: fail instead of waiting for a password nobody will type.
+        command = ["sudo", "-n", "shutdown", "-h", "now"]
+    elif os.environ.get("TMUX"):
+        command = ["tmux", "kill-session"]
+    elif os.environ.get("STY"):
+        command = ["screen", "-S", os.environ["STY"], "-X", "quit"]
+    else:
+        print("--on-finish kill-session: not inside tmux or screen; leaving it open", flush=True)
+        return
+    print(f"Ending session: {' '.join(command)}", flush=True)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    subprocess.run(command, check=False)
+
+
+def run_experiment(args: argparse.Namespace) -> int:
+    """Train every seed and return how many succeeded."""
+    shared = SharedState(args.showdown_ports)
+    with showdown_servers(args.showdown_ports, args.launch_showdown, args.output):
+        seed_pool = ThreadPoolExecutor(
+            max_workers=len(args.seeds), thread_name_prefix="seed"
+        )
+        try:
+            futures = [
+                seed_pool.submit(run_seed, args, seed, args.output, shared)
+                for seed in args.seeds
+            ]
+            outcomes = [future.result() for future in futures]
+        except BaseException:
+            shared.stop()
+            raise
+        finally:
+            seed_pool.shutdown(wait=True)
+            shared.evaluations.shutdown(wait=True)
+    return sum(outcomes)
 
 
 def main() -> None:
@@ -911,6 +1126,44 @@ def main() -> None:
         type=Path,
         default=ROOT / "runs" / "experiments" / "phase1_timed_training",
     )
+    parser.add_argument(
+        "--stall-minutes",
+        type=float,
+        default=DEFAULT_STALL_MINUTES,
+        help=(
+            "Restart a trainer from its last checkpoint when no training battle "
+            "finishes for this long (0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--stall-restarts",
+        type=int,
+        default=DEFAULT_STALL_RESTARTS,
+        help="Restarts allowed per checkpoint segment before the seed fails.",
+    )
+    parser.add_argument(
+        "--eval-timeout-minutes",
+        type=float,
+        default=DEFAULT_EVAL_TIMEOUT_MINUTES,
+        help="Stop and retry once an evaluation running this long (0 disables).",
+    )
+    parser.add_argument(
+        "--notify-email",
+        help=(
+            "Email this address when the run ends (success or failure). SMTP "
+            "settings come from SMTP_USER, SMTP_PASSWORD, SMTP_HOST, SMTP_PORT."
+        ),
+    )
+    parser.add_argument(
+        "--on-finish",
+        choices=("none", "kill-session", "shutdown"),
+        default="none",
+        help=(
+            "After the run ends (not on Ctrl-C): kill-session closes the "
+            "tmux/screen session; shutdown powers off the machine "
+            "(needs passwordless sudo)."
+        ),
+    )
     args = parser.parse_args()
     if args.total_decisions is not None:
         if args.total_decisions < 1:
@@ -940,6 +1193,9 @@ def main() -> None:
         parser.error("--max-concurrent-battles must be positive")
     if args.servers < 1:
         parser.error("--servers must be positive")
+    if args.stall_minutes < 0 or args.stall_restarts < 0 or args.eval_timeout_minutes < 0:
+        parser.error("--stall-minutes, --stall-restarts and --eval-timeout-minutes "
+                     "cannot be negative")
     if not 1 <= args.base_port <= 65535 - args.servers + 1:
         parser.error("--base-port leaves no room for the requested servers")
     if len(set(args.seeds)) != len(args.seeds):
@@ -963,28 +1219,38 @@ def main() -> None:
     for signum in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, lambda num, _frame: sys.exit(128 + num))
         
-    shared = SharedState(args.showdown_ports)
-    with showdown_servers(args.showdown_ports, args.launch_showdown, args.output):
-        seed_pool = ThreadPoolExecutor(
-            max_workers=len(args.seeds), thread_name_prefix="seed"
+    started = time.monotonic()
+    status = "FAILED"
+    summary = "The run stopped before finishing."
+    succeeded = 0
+    interrupted = False
+    try:
+        succeeded = run_experiment(args)
+        status = "OK" if succeeded == len(args.seeds) else "PARTIAL"
+        summary = (
+            f"Completed {succeeded}/{len(args.seeds)} seeds; "
+            f"log: {args.output / 'experiment_log.jsonl'}"
         )
-        try:
-            futures = [
-                seed_pool.submit(run_seed, args, seed, args.output, shared)
-                for seed in args.seeds
-            ]
-            outcomes = [future.result() for future in futures]
-        except BaseException:
-            shared.stop()
-            raise
-        finally:
-            seed_pool.shutdown(wait=True)
-            shared.evaluations.shutdown(wait=True)
-    succeeded = sum(outcomes)
-    print(
-        f"Completed {succeeded}/{len(args.seeds)} seeds; "
-        f"log: {args.output / 'experiment_log.jsonl'}"
-    )
+        print(summary, flush=True)
+    except KeyboardInterrupt:
+        interrupted = True
+        status = "INTERRUPTED"
+        summary = "Stopped with Ctrl-C."
+        raise
+    except BaseException:
+        summary = "The run raised an error:\n\n" + traceback.format_exc()
+        raise
+    finally:
+        if args.notify_email:
+            hours = (time.monotonic() - started) / 3600
+            send_notification_email(
+                args.notify_email,
+                f"[run_scale {status}] seeds {args.seeds} on {socket.gethostname()}",
+                f"{summary}\n\nOutput: {args.output}\n"
+                f"Elapsed: {hours:.2f} h\nCommand: {' '.join(sys.argv)}\n",
+            )
+        if not interrupted:
+            end_session(args.on_finish)
     if succeeded != len(args.seeds):
         raise SystemExit(1)
 

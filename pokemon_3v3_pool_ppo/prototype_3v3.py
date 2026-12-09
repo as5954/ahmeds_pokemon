@@ -99,6 +99,11 @@ def make_env(opponent: str, port: int = DEFAULT_SHOWDOWN_PORT,
         choose_on_teampreview=False,
         log_level=40,
         open_timeout=10.0,
+        # Showdown runs on this machine, so keepalive pings only add a failure
+        # mode: a stall over 20 s (busy CPU, slow shared disk) closed the
+        # connection and left training waiting forever. A server that really
+        # exits still closes the socket, which poke-env notices.
+        ping_interval=None,
         challenge_timeout=45.0,
         **account_kwargs,
     )

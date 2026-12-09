@@ -1,0 +1,2 @@
+{"checkpoint": "policy_00002500.pt", "decisions": 2500, "target_decisions": 2500, "target_unit": "decisions", "time_source": "trainer_checkpoint", "training_seconds": 100.88163645192981}
+{"checkpoint": "policy_00005000.pt", "decisions": 5000, "target_decisions": 5000, "target_unit": "decisions", "time_source": "trainer_checkpoint", "training_seconds": 205.2044268772006}
