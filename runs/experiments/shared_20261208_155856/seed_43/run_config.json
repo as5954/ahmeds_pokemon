@@ -47,7 +47,7 @@
   },
   "args": {
     "command": "train",
-    "steps": 700000,
+    "steps": 1000000,
     "rollout": 256,
     "eval_every": 9223372036854775807,
     "eval_battles": 60,
