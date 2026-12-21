@@ -99,8 +99,12 @@ def job_command(args: argparse.Namespace, job: Job, port: int) -> list[str]:
     return command
 
 
-def run_jobs(args: argparse.Namespace, jobs: list[Job]) -> list[str]:
-    """Run jobs on the given ports, one job per port at a time. Returns failures."""
+def run_jobs(args: argparse.Namespace, jobs: list[Job], command=None) -> list[str]:
+    """Run jobs on the given ports, one job per port at a time. Returns failures.
+
+    command(args, job, port) builds each job's command line (default: job_command).
+    """
+    command = command or job_command
     pending: queue.Queue[Job] = queue.Queue()
     for job in jobs:
         pending.put(job)
@@ -120,7 +124,7 @@ def run_jobs(args: argparse.Namespace, jobs: list[Job]) -> list[str]:
             with log_path.open("w", encoding="utf-8") as log:
                 try:
                     result = subprocess.run(
-                        job_command(args, job, port), stdout=log,
+                        command(args, job, port), stdout=log,
                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                         timeout=args.timeout_minutes * 60 or None, check=False,
                     )

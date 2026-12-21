@@ -1,0 +1,111 @@
+\section{Problem domain}
+\label{app:domain}
+
+\textbf{Format.} The format is the custom Showdown format \texttt{[Gen 9] RL 3v3 Singles}, using the rules \emph{Obtainable}, \emph{Species Clause}, \emph{HP Percentage Mod}, \emph{Cancel Mod} and \emph{Endless Battle Clause}, with exactly three Pok\'emon per team. Terastallisation and other gimmicks are disabled. There is no team preview: the first Pok\'emon drawn leads. Teams are drawn uniformly without replacement from the roster in Table~\ref{tab:roster}. A battle is forfeited at 120 turns; this happened once in 991k training battles and never in evaluation.
+
+\begin{table}[h]
+  \caption{The fixed roster. Every Pok\'emon is level 100 with the item, ability and moves shown (EVs and natures are in \texttt{pool.py}). 39 distinct moves in total.}
+  \label{tab:roster}
+  \centering\footnotesize
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Pok\'emon @ item & Ability & Moves \\
+    \midrule
+    Swampert @ Leftovers & Torrent & Earthquake, Waterfall, Ice Punch, Protect \\
+    Corviknight @ Leftovers & Pressure & Brave Bird, Body Press, Roost, U-turn \\
+    Meowscarada @ Life Orb & Overgrow & Flower Trick, Knock Off, U-turn, Play Rough \\
+    Magnezone @ Leftovers & Sturdy & Thunderbolt, Flash Cannon, Volt Switch, Thunder Wave \\
+    Garchomp @ Rocky Helmet & Rough Skin & Earthquake, Dragon Claw, Stone Edge, Swords Dance \\
+    Rotom-Wash @ Leftovers & Levitate & Hydro Pump, Volt Switch, Thunderbolt, Will-O-Wisp \\
+    Skeledirge @ Heavy-Duty Boots & Unaware & Torch Song, Shadow Ball, Slack Off, Will-O-Wisp \\
+    Great Tusk @ Leftovers & Protosynthesis & Headlong Rush, Close Combat, Knock Off, Rapid Spin \\
+    Dragapult @ Life Orb & Infiltrator & Draco Meteor, Shadow Ball, Flamethrower, U-turn \\
+    Primarina @ Leftovers & Torrent & Moonblast, Surf, Ice Beam, Calm Mind \\
+    Amoonguss @ Rocky Helmet & Regenerator & Giga Drain, Sludge Bomb, Spore, Synthesis \\
+    Kingambit @ Black Glasses & Supreme Overlord & Kowtow Cleave, Iron Head, Sucker Punch, Swords Dance \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\textbf{Observation layout} (\texttt{features.py}; all values scaled to $[-1,1]$):
+\begin{itemize}
+  \item \emph{Global} (44 features): alive and revealed counts, turn, weather, terrain and side conditions for both sides.
+  \item \emph{Pok\'emon blocks} ($6\times459$): our three Pok\'emon, then the revealed opponents sorted by species. Each block holds HP, stats (ours only), boosts, status, volatile effects, types, species, item, ability, a type-matchup proxy against the opposing active Pok\'emon, and four move descriptors of 83 features.
+  \item \emph{Legality} (25 features).
+  \item \emph{Action features} ($4\times87$ move groups $+\ 3\times32$ switch groups), as described in Section~\ref{sec:features}.
+\end{itemize}
+Opponent stats are never read. Damage estimates use the opponent's species base stats with a generic spread (31 IVs, 84 EVs, neutral nature).
+
+\section{Hyperparameters and settings}
+\label{app:hyper}
+
+\begin{table}[h]
+  \caption{Settings shared by all conditions. Only the architecture (and, for \ScorerTB, the training opponent) differ between conditions; the analysis script checks this from each run's saved configuration.}
+  \label{tab:hyper}
+  \centering\footnotesize
+  \begin{tabular}{@{}ll@{\hspace{2em}}ll@{}}
+    \toprule
+    Rollout length & 256 decisions & Discount $\gamma$ / GAE $\lambda$ & 0.99 / 0.95 \\
+    PPO epochs / minibatch & 4 / 64 & Clip $\epsilon$ & 0.2 \\
+    Optimiser / learning rate & Adam / $3\times10^{-4}$ & Value / entropy coefficient & 0.5 / 0.01 \\
+    Gradient clip & 0.5 per network & Hidden activation & tanh \\
+    Policy output init.\ gain & 0.01 (orthogonal) & Reward & \texttt{win} (0.1 HP, 0.1 faint, $\pm$1 win) \\
+    Training budget & $10^6$ decisions per seed & Seeds & 42, 43, 44 \\
+    Curriculum & random 20\%, maxpower 30\%, typebot 50\% & Self-play & disabled \\
+    Checkpoint eval & every 25k: 100 battles $\times$ 2 opp.\ $\times$ 2 modes & Final eval & 500 battles $\times$ 2 opp.\ $\times$ 3 modes \\
+    Evaluation team seed & 2027 (same pairings for all agents) & Bootstrap resamples & 10{,}000 \\
+    Software & poke-env 0.16.1, PyTorch, Node 22 & Hardware & CPU only, 1 trainer $\approx$ 3 cores \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\textbf{How the hyperparameters were chosen.} We started from the PPO defaults recommended by \citet{schulman2017ppo} and \citet{andrychowicz2021matters}. Short exploratory runs (12 minutes, one or two seeds, not archived) compared entropy coefficients of 0.01 and 0.02 and the two rewards for the scorer. They showed no clear difference, so we kept the defaults. We did not tune per architecture: at about 13 hours per run, a sweep was beyond our budget. We list this as a limitation.
+
+\section{Additional results}
+\label{app:extra}
+
+\begin{table}[h]
+  \caption{Final greedy win rate (\%) of every seed, the pooled sampled-mode win rate, and the second-half slope of the checkpoint curve (points per 100k decisions).}
+  \label{tab:perseed}
+  \centering\footnotesize
+  \input{generated/tab_per_seed}
+\end{table}
+
+\begin{table}[h]
+  \caption{All comparisons: the difference in final greedy win rate (points), 95\% intervals from the hierarchical bootstrap (seeds and team pairings) and from a team-pairing-only bootstrap (seeds fixed), an exact one-sided permutation test on the three seed means (minimum attainable 0.05), and Welch's two-sided $t$-test on the seed means.}
+  \label{tab:stats}
+  \centering\footnotesize
+  \resizebox{\linewidth}{!}{\input{generated/tab_statistics}}
+\end{table}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_dynamics.pdf}
+  \caption{Training dynamics (mean of three seeds): (a) training win rate against typebot in 50k-decision windows, (b) critic explained variance, (c) policy entropy. The flat heads train identically with or without a separate critic, and better value fitting (\Flat) does not give a better policy.}
+  \label{fig:dynamics}
+\end{figure}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_difficulty.pdf}
+  \caption{Final greedy win rate by team-pairing difficulty, where difficulty is the number of the five scripted agents (random, first-move, maxpower, typebot, heuristic) that won the pairing: hard = 0--1, medium = 2--3, easy = 4--5. The scorer's gain over the flat heads is largest on contested (medium) pairings.}
+  \label{fig:difficulty}
+\end{figure}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_training_opponents.pdf}
+  \caption{Training win rate against each curriculum opponent (50k-decision windows, mean of three seeds). The scorer leads against every opponent from the start, including the random agent, which points to more efficient learning rather than exploitation of one opponent.}
+  \label{fig:trainopp}
+\end{figure}
+
+\section{Reproducing the experiments}
+\label{app:repro}
+All code is in the submitted archive; the \texttt{README.md} gives full instructions. In outline:
+\begin{enumerate}
+  \item Install Python 3.12 dependencies and the bundled Showdown server (Node 22), then register the 3v3 format.
+  \item Train one condition, e.g.\ \texttt{python experiments/run\_scale.py --architecture slot --seeds 42 43 44 --full-eval-seeds 42 43 44 --total-decisions 1000000 --checkpoint-decisions 25000 --servers 4 --launch-showdown --output runs/experiments/slot\_<date>}. Use \texttt{--architecture shared}/\texttt{separate}, or \texttt{--opponent typebot}, for the other conditions. \texttt{experiments/launch\_report\_runs.sh} starts all conditions in detached sessions.
+  \item Evaluate the scripted and untrained baselines with \texttt{python experiments/run\_baselines.py}.
+  \item Regenerate every number, table and figure in this report with \texttt{python report/make\_report\_assets.py}, then compile \texttt{report/main.tex}.
+\end{enumerate}
+Each run folder stores its configuration, every checkpoint's evaluation as JSON (including per-battle records), the training metrics and the episode log. The report's numbers can therefore be checked without retraining.

@@ -1,0 +1,18 @@
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+ & \multicolumn{3}{c}{vs typebot (training opponent)} & \multicolumn{3}{c}{vs heuristic (held out)} \\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+Agent & final & AUC & to 50\% & final & AUC & to 50\% \\
+\midrule
+\Flat & 46.1 $\pm$ 9.9 & 44.9 & 575--950k & 44.2 $\pm$ 7.1 & 46.6 & 200--400k \\
+\FlatCritic & 48.3 $\pm$ 2.9 & 45.2 & 550--875k & 50.9 $\pm$ 1.9 & 47.9 & 250--475k \\
+\Scorer & 59.5 $\pm$ 1.0 & 59.4 & 75--100k & 60.1 $\pm$ 4.1 & 63.1 & 75k \\
+\ScorerTB & \textbf{61.7 $\pm$ 0.2} & 60.3 & 75k & \textbf{63.1 $\pm$ 1.3} & 62.4 & 75k \\
+\midrule
+\textit{Random legal action} & 9.6 & -- & -- & 9.0 & -- & -- \\
+\textit{Always first move} & 24.2 & -- & -- & 26.4 & -- & -- \\
+\textit{Highest base power} & 23.4 & -- & -- & 21.4 & -- & -- \\
+\textit{Typebot (rule-based)} & 47.2 & -- & -- & 53.2 & -- & -- \\
+\textit{Heuristic bot (rule-based)} & 48.0 & -- & -- & 48.6 & -- & -- \\
+\bottomrule
+\end{tabular}

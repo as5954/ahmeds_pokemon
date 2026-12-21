@@ -16,6 +16,8 @@ prototypes and their standalone guides have been removed.
   confidence intervals, and experiment tests.
 - `reports/3v3_changes_summary.md` — architecture changes and benchmark
   interpretation.
+- `report/` — the coursework report (LaTeX), the script that generates its
+  numbers, tables and figures, and the video plan.
 - `runs/experiments/` — saved training runs and evaluation records.
 - `models/` — checkpoint artifacts; the committed 3v3 checkpoint is an older
   flat-policy model, not the current slot policy.
@@ -119,32 +121,72 @@ written under the selected output directory. Resuming requires the same
 training settings and output path; the live Showdown battle itself is not
 restored.
 
-## Current results
+## Reproducing the report
 
-The recorded four-seed run in `runs/experiments/cluster_4seeds_v2` used the
-slot policy for 30 minutes per seed, with 500 final evaluation battles per
-opponent. Its greedy win rates were:
+The report (`report/main.tex`) compares four conditions, each trained with
+seeds 42, 43 and 44 for 1,000,000 decisions:
 
-| Opponent | Greedy seed results | Greedy mean | Sampled mean | First-move baseline |
-| --- | --- | ---: | ---: | ---: |
-| Type-aware bot | 51.8%, 49.6%, 52.2%, 52.8% | 51.6% | 47.0% | 25.4% |
-| Held-out heuristic | 54.8%, 52.4%, 53.2%, 59.0% | 54.9% | 48.5% | 26.4% |
+| Condition in the report | `run_scale.py` settings |
+| --- | --- |
+| Flat | `--architecture shared` |
+| Flat+Critic | `--architecture separate` |
+| Scorer | `--architecture slot` |
+| Scorer-TB | `--architecture slot --opponent typebot` |
 
-These are results on random teams from this fixed pool, not unseen Pokémon
-species or unrestricted competitive play. The timed runs disabled historical
-self-play. The seed results and greedy mean are greedy; the sampled mean is
-reported separately. Intermediate checkpoint evaluations used sampled
-actions, so they are not directly comparable to the final greedy results. The
-same seeded team selections were reused across the four seeds and action
-modes, so those results are paired rather than independent test sets.
-Showdown battle randomness is not fully controlled by the Python seeds. See
-the run logs and
-[`reports/3v3_changes_summary.md`](reports/3v3_changes_summary.md) for context.
+1. **Train** (about 13 hours per condition on CPU, seeds in parallel). For
+   example, for Scorer:
 
-`models/3v3_140200.pt` is retained as a historical flat-policy checkpoint. It
-uses the older 2,823-feature, 26-action head and is not the current 3,267-
-feature slot policy; do not present it as the model that produced the latest
-timed-run results.
+   ```bash
+   python experiments/run_scale.py --architecture slot \
+     --seeds 42 43 44 --full-eval-seeds 42 43 44 \
+     --total-decisions 1000000 --checkpoint-decisions 25000 \
+     --servers 4 --max-concurrent-battles 4 --launch-showdown \
+     --output runs/experiments/slot_$(date +%Y%m%d_%H%M%S)
+   ```
+
+   On a cluster, `experiments/launch_report_runs.sh` starts all conditions
+   in detached tmux sessions (see `reports/cluster_run_guide.md`). Every
+   checkpoint is evaluated against typebot and the held-out heuristic bot
+   (100 battles each). Each final policy plays 500 battles per opponent on
+   the same seeded team pairings (`--eval-seed 2027`).
+2. **Baselines.** `python experiments/run_baselines.py --launch-showdown`
+   evaluates the random, always-first-move, maxpower, typebot and heuristic
+   agents and the untrained networks on the same pairings.
+3. **Numbers, tables and figures.** `python report/make_report_assets.py`
+   recomputes every number quoted in the report (`report/generated/`) and
+   every figure (`report/figures/`) from the run folders. It needs numpy,
+   scipy and matplotlib. Edit the `RUNS` dictionary at its top if your run
+   folders have other names. `python experiments/report_analysis.py` writes a
+   longer Markdown summary to `reports/analysis/`.
+4. **Agent video.** `python experiments/record_replays.py --policy
+   before=runs/experiments/baselines/untrained/slot_seed42.pt --policy
+   after=<run>/seed_42/policy.pt --opponent typebot --battles 6` saves
+   Showdown replays of both policies on identical teams. Open them in a
+   browser to record the video.
+
+The run folders used in the report are listed in `report/make_report_assets.py`
+(`RUNS`). Each holds the run configuration, every evaluation as JSON with
+per-battle records, the training metrics and the episode log. Intermediate
+checkpoints are not committed because of their size.
+
+## Third-party code and acknowledgements
+
+- **Pokémon Showdown** (`pokemon-showdown/`, MIT licence,
+  https://github.com/smogon/pokemon-showdown): the battle simulator, bundled
+  unmodified except for our custom 3v3 format
+  (`pokemon_3v3_pool_ppo/custom-formats-3v3.ts`).
+- **poke-env** (MIT licence, https://github.com/hsahovic/poke-env): the
+  Python client and Gymnasium-style environment wrapper. We subclass its
+  `SinglesEnv` (observation and reward), and use its `RandomPlayer`,
+  `MaxBasePowerPlayer` and `SimpleHeuristicsPlayer` as opponents. The
+  heuristic player is used only as a held-out evaluation opponent and
+  baseline, not as a learning method. The reward uses poke-env's
+  `reward_computing_helper` with our weights.
+- **PyTorch** for tensors, autograd and the Adam optimiser. The PPO algorithm
+  (`pokemon_3v3_pool_ppo/ppo.py`: clipped objective, GAE, masking,
+  minibatching, per-network gradient clipping) and the network architectures
+  are our own implementation; no RL library is used.
+- **numpy, scipy, matplotlib** for analysis and figures.
 
 ## Reproducibility and collaboration
 

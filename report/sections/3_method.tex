@@ -1,0 +1,51 @@
+\section{Method}
+\label{sec:method}
+
+\textbf{Our PPO implementation} (\texttt{ppo.py}) uses PyTorch only for tensors and automatic differentiation. The learner collects 256 decisions, computes GAE advantages ($\gamma=0.99$, $\lambda=0.95$), normalises them, and runs 4 epochs of minibatch-64 Adam~\citep{kingma2015adam} updates (learning rate $3\times10^{-4}$) on
+\begin{equation}
+L(\theta)=\mathbb{E}_t\!\left[-\min\!\big(\rho_t\hat A_t,\ \mathrm{clip}(\rho_t,1\!\pm\!\epsilon)\hat A_t\big) + \tfrac{c_v}{2}\big(V_\theta(s_t)-\hat R_t\big)^2 - c_e\,\mathcal{H}[\pi_\theta(\cdot|s_t)]\right],
+\end{equation}
+where $\rho_t=\pi_\theta(a_t|s_t)/\pi_{\theta_\text{old}}(a_t|s_t)$, $\epsilon=0.2$, $c_v=0.5$ and $c_e=0.01$. Illegal actions get logit $-10^9$, so they receive zero probability and no gradient~\citep{huang2022masking}. Turns on which the agent only waits are kept in the GAE recursion but left out of the loss. Following~\citet{huang2022details}, we use orthogonal initialisation with gain $0.01$ on the policy output, which makes the untrained policy nearly uniform. Gradients are clipped to norm $0.5$ \emph{per network}. These are standard defaults~\citep{andrychowicz2021matters}, used unchanged for every condition (Appendix~\ref{app:hyper}).
+
+\textbf{Features.}\label{sec:features}
+\begin{itemize}
+  \item \emph{State features} (2{,}823) encode, from our side's view, the field and six Pok\'emon blocks: HP, status, boosts, types, species, item, ability and known moves. Unrevealed opponents are all-zero.
+  \item \emph{Move groups}: we added 444 action features laid out like the actions. Each of the four move groups (87 features) holds the move's description plus estimated damage as a fraction of the opponent's HP, a likely-knock-out flag, the ratio to our best move's damage, and whether the move is usable.
+  \item \emph{Switch groups}: each of the three switch groups (32 features) holds that Pok\'emon's HP and switch legality, its best estimated damage, the opponent's estimated threat to it, whether it outspeeds, type matchups, species and status.
+\end{itemize}
+The estimates use public information only. They are approximations, not Showdown's damage calculation.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_architecture.pdf}
+  \caption{(a) A flat head maps the observation to one logit per action index. (b) The action scorer computes a context $c$ and rates each legal move (and, with a second scorer, each switch) from $[c,a_j]$ with shared weights. Both read the same 3{,}267 features.}
+  \label{fig:arch}
+\end{figure}
+
+\textbf{Architectures} (Figure~\ref{fig:arch}). All three networks read identical inputs:
+\begin{itemize}
+  \item \Flat\ is an A2C-style network~\citep{mnih2016a3c}: a shared 256--256 tanh trunk with a 26-way policy head and a value head (909k parameters).
+  \item \FlatCritic\ keeps the flat actor and adds a separate 256--256 critic (909k\,+\,903k parameters).
+  \item \Scorer\ uses a context network ($3267\!\to\!256\!\to\!128$). One move scorer $f_m([c,a_j])$ ($215\!\to\!128\!\to\!128\!\to\!1$) is applied to each move group, and a switch scorer $f_s$ to each switch group. It has the same separate critic (951k\,+\,903k parameters).
+\end{itemize}
+The scorer builds in the prior that a move's value depends on its own features in context, not on its slot~\citep{he2016drrn, zaheer2017deepsets}. Each decision therefore trains one shared notion of a good move, covering all 39 moves in the pool. A flat head must learn what each index means for each Pok\'emon that might be active. The two actors are within 5\% in size, so capacity cannot explain a difference between them.
+
+\textbf{How the design arose.} Our first agent (\Flat\ with the 2{,}823 state features and the \texttt{legacy} reward) scored close to an agent that always uses its first move. A behaviour audit, kept only in notes and therefore preliminary, showed that it strongly preferred move slot~0 whenever that move was legal. We then added the action features, the \texttt{win} reward, and the scorer with its separate critic. Short exploratory runs suggested a large combined gain, but they changed several things at once. The experiments below therefore hold features and reward fixed and change one design choice at a time.
+
+\textbf{Opponents.} For each training battle the curriculum draws one of three opponents: \emph{random} legal actions (20\%); \emph{maxpower}, which always uses its highest-base-power move (30\%); or our rule-based \emph{typebot} (50\%). Typebot attacks with the move that maximises power $\times$ type effectiveness $\times$ same-type bonus $\times$ accuracy, and switches when threatened if a clearly better matchup exists. The held-out test opponent is \texttt{poke-env}'s \emph{heuristic} bot, which estimates matchups, uses set-up moves and switches. It never appears in training.
+
+\textbf{Research questions.} We fixed how each outcome would be interpreted before running the conditions.
+\begin{itemize}
+  \item \textbf{RQ1} (speed and strength): with features, reward and training identical, does \Scorer\ learn faster and win more than \Flat?
+  \item \textbf{RQ2} (why): is the gain due to the separate critic (\FlatCritic\ vs.\ \Flat) or to the scorer (\Scorer\ vs.\ \FlatCritic)?
+  \item \textbf{RQ3} (generalisation): does each policy win as often against the unseen heuristic bot as against typebot?
+  \item \textbf{RQ4} (plateau): \Scorer\ levels off near 60\% while half of its battles are against opponents it beats 80--90\% of the time. Does training only against typebot (\ScorerTB) raise the plateau?
+\end{itemize}
+
+\textbf{Protocol.} We trained each condition with seeds 42--44 for $10^6$ decisions (about 85k battles). Learning curves come from evaluating each checkpoint every 25k decisions, with 100 battles per opponent. Final policies play 500 battles per opponent, greedy (arg-max) and sampled. Team pairings come from a fixed seed, so every agent and baseline faces the \emph{same} 500 pairings and comparisons are paired.
+
+\textbf{Baselines.} On these pairings, five scripted agents also play our side (random, always-first-move, maxpower, typebot, heuristic), and so does each untrained network.
+
+\textbf{Statistics.} Win rates come with Wilson intervals~\citep{wilson1927}. For a difference between two conditions we use a hierarchical bootstrap~\citep{efron1993bootstrap}: each of 10k resamples draws seeds within each condition, then team pairings, so the 95\% interval covers seed \emph{and} evaluation noise. We also run an exact permutation test on the seed means. With three seeds per condition its minimum $p$ is $0.05$, reached only if every seed of one condition beats every seed of the other.
+
+\textbf{Compute.} Runs used CPU-only machines at about 24 decisions/s, taking 11.7--13.3\,h per seed. In total that is about 150 machine-hours and \numTrainingBattles\ training battles.

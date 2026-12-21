@@ -84,7 +84,8 @@ def make_env(opponent: str, port: int = DEFAULT_SHOWDOWN_PORT,
              reward: str = 'win', *,
              account_configurations: tuple[
                  AccountConfiguration, AccountConfiguration
-             ] | None = None) -> SingleAgentWrapper:
+             ] | None = None,
+             save_replays: bool | str = False) -> SingleAgentWrapper:
     account_kwargs = {}
     if account_configurations is not None:
         account_kwargs = {
@@ -105,6 +106,7 @@ def make_env(opponent: str, port: int = DEFAULT_SHOWDOWN_PORT,
         # exits still closes the socket, which poke-env notices.
         ping_interval=None,
         challenge_timeout=45.0,
+        save_replays=save_replays,
         **account_kwargs,
     )
     base.agent2.update_team(pack_team(tuple(SPECIES[3:6])))
@@ -121,12 +123,13 @@ def make_env(opponent: str, port: int = DEFAULT_SHOWDOWN_PORT,
     return SingleAgentWrapper(base,cls(**opponent_kwargs))
 
 
-def reset_teams(env, rng=None, ours=None, theirs=None):
+def reset_teams(env, rng=None, ours=None, theirs=None, our_move_orders=None):
+    """Start a battle. our_move_orders (species -> order) reorders only our moves."""
     ours = sample_team(rng,names=ours)
     theirs = sample_team(rng,names=theirs)
     # Team order is significant: first is lead, and 0..5 switch action mapping
     # follows the insertion order in battle.team.
-    env.env.agent1.update_team(pack_team(ours))
+    env.env.agent1.update_team(pack_team(ours, our_move_orders))
     env.env.agent2.update_team(pack_team(theirs))
     obs, info = env.reset()
     return obs, info, ours, theirs

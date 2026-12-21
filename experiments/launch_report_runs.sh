@@ -4,11 +4,15 @@
 #     bash experiments/launch_report_runs.sh priority1      # baselines + separate
 #     bash experiments/launch_report_runs.sh priority2      # slot_typebot + seed 44 of shared and slot
 #     bash experiments/launch_report_runs.sh v1             # optional motivation run
+#     bash experiments/launch_report_runs.sh move_order     # move-order test (evaluation only, ~1 h)
+#     bash experiments/launch_report_runs.sh extra_seeds    # seeds 45 and 46 of all four conditions
 #     bash experiments/launch_report_runs.sh all            # everything above at once
 #     bash experiments/launch_report_runs.sh separate slot_typebot   # any list of groups
 #     DRY_RUN=1 bash experiments/launch_report_runs.sh all  # show what would start
 #
-# Groups: baselines, separate, slot_typebot, seed44 (shared44 + slot44), v1.
+# Groups: baselines, separate, slot_typebot, seed44 (shared44 + slot44), v1, move_order,
+# extra_seeds (shared4546, separate4546, slot4546, typebot4546: seeds 45 and 46 added to
+# the existing run folders with --resume).
 # The command each session runs is saved to runs/experiments/launch/<session>.sh
 # and its console output to runs/experiments/launch/<session>.log.
 # Every session closes itself when its run finishes (training runs also when they
@@ -20,7 +24,8 @@
 #     chmod 600 ~/.smtp_env
 #
 # Settings (environment variables): NOTIFY_EMAIL, SMTP_ENV_FILE (~/.smtp_env),
-# NICE (0), SHARED_RUN and SLOT_RUN (the existing folders seed 44 is added to).
+# NICE (0), SHARED_RUN, SEPARATE_RUN, SLOT_RUN, TYPEBOT_RUN (the existing run folders
+# that extra seeds are added to).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,6 +35,9 @@ SMTP_ENV_FILE="${SMTP_ENV_FILE:-$HOME/.smtp_env}"
 NICE="${NICE:-0}"
 SHARED_RUN="${SHARED_RUN:-runs/experiments/shared_20261208_155856}"
 SLOT_RUN="${SLOT_RUN:-runs/experiments/slot_20261208_165622}"
+SEPARATE_RUN="${SEPARATE_RUN:-runs/experiments/separate_20261218_144646}"
+TYPEBOT_RUN="${TYPEBOT_RUN:-runs/experiments/slot_typebot_20261218_144651}"
+EXTRA="--seeds 45 46 --full-eval-seeds 45 46"
 LAUNCH_DIR="runs/experiments/launch"
 TRAIN="--total-decisions 1000000 --checkpoint-decisions 25000 --max-concurrent-battles 4"
 FINISH="--notify-email $EMAIL --on-finish kill-session"
@@ -45,7 +53,8 @@ for group in "$@"; do
         priority2) sessions+=(slot_typebot shared44 slot44) ;;
         all) sessions+=(baselines separate slot_typebot shared44 slot44 v1) ;;
         seed44) sessions+=(shared44 slot44) ;;
-        baselines|separate|slot_typebot|shared44|slot44|v1) sessions+=("$group") ;;
+        extra_seeds) sessions+=(shared4546 separate4546 slot4546 typebot4546) ;;
+        baselines|separate|slot_typebot|shared44|slot44|v1|move_order|shared4546|separate4546|slot4546|typebot4546) sessions+=("$group") ;;
         *) echo "Unknown group: $group" >&2; usage ;;
     esac
 done
@@ -64,6 +73,11 @@ command_for() {
         slot_typebot) echo "RUN_NAME=slot_typebot NICE=$NICE bash experiments/cluster_run.sh --architecture slot --opponent typebot --seeds 42 43 44 --full-eval-seeds 42 43 44 $TRAIN --servers 5 --base-port 8400 $FINISH" ;;
         shared44) echo "NICE=$NICE bash experiments/cluster_run.sh --architecture shared --seeds 44 --full-eval-seeds 44 $TRAIN --servers 2 --base-port 8600 --output $SHARED_RUN --resume $FINISH" ;;
         slot44) echo "NICE=$NICE bash experiments/cluster_run.sh --architecture slot --seeds 44 --full-eval-seeds 44 $TRAIN --servers 2 --base-port 8700 --output $SLOT_RUN --resume $FINISH" ;;
+        move_order) echo "nice -n $NICE python -u experiments/run_move_order_test.py --launch-showdown --servers 4 --base-port 8900" ;;
+        shared4546) echo "NICE=$NICE bash experiments/cluster_run.sh --architecture shared $EXTRA $TRAIN --servers 3 --base-port 9000 --output $SHARED_RUN --resume $FINISH" ;;
+        separate4546) echo "NICE=$NICE bash experiments/cluster_run.sh --architecture separate $EXTRA $TRAIN --servers 3 --base-port 9100 --output $SEPARATE_RUN --resume $FINISH" ;;
+        slot4546) echo "NICE=$NICE bash experiments/cluster_run.sh --architecture slot $EXTRA $TRAIN --servers 3 --base-port 9200 --output $SLOT_RUN --resume $FINISH" ;;
+        typebot4546) echo "NICE=$NICE bash experiments/cluster_run.sh --architecture slot --opponent typebot $EXTRA $TRAIN --servers 3 --base-port 9300 --output $TYPEBOT_RUN --resume $FINISH" ;;
         v1) echo "RUN_NAME=v1 NICE=$NICE bash experiments/cluster_run.sh --architecture shared --reward legacy --legacy-features --seeds 42 43 --full-eval-seeds 42 43 $TRAIN --servers 4 --base-port 8800 $FINISH" ;;
     esac
 }
@@ -78,8 +92,10 @@ for session in "${sessions[@]}"; do
         problems=1
     fi
     case "$session" in
-        shared44) [ -d "$SHARED_RUN" ] || { echo "$SHARED_RUN not found (set SHARED_RUN)." >&2; problems=1; } ;;
-        slot44) [ -d "$SLOT_RUN" ] || { echo "$SLOT_RUN not found (set SLOT_RUN)." >&2; problems=1; } ;;
+        shared44|shared4546) [ -d "$SHARED_RUN" ] || { echo "$SHARED_RUN not found (set SHARED_RUN)." >&2; problems=1; } ;;
+        slot44|slot4546) [ -d "$SLOT_RUN" ] || { echo "$SLOT_RUN not found (set SLOT_RUN)." >&2; problems=1; } ;;
+        separate4546) [ -d "$SEPARATE_RUN" ] || { echo "$SEPARATE_RUN not found (set SEPARATE_RUN)." >&2; problems=1; } ;;
+        typebot4546) [ -d "$TYPEBOT_RUN" ] || { echo "$TYPEBOT_RUN not found (set TYPEBOT_RUN)." >&2; problems=1; } ;;
     esac
 done
 [ -f "$SMTP_ENV_FILE" ] || echo "Note: $SMTP_ENV_FILE not found, so no emails will be sent (see the top of this script)."
@@ -88,11 +104,16 @@ if [ "$problems" -ne 0 ] && [ -z "${DRY_RUN:-}" ]; then
     exit 1
 fi
 
-mkdir -p "$LAUNCH_DIR"
+[ -n "${DRY_RUN:-}" ] || mkdir -p "$LAUNCH_DIR"
 for session in "${sessions[@]}"; do
     script="$LAUNCH_DIR/$session.sh"
     log="$LAUNCH_DIR/$session.log"
     command="$(command_for "$session")"
+    if [ -n "${DRY_RUN:-}" ]; then
+        echo "== $session (would run $script):"
+        echo "   $command"
+        continue
+    fi
     cat > "$script" <<EOF
 #!/bin/bash
 # Started by experiments/launch_report_runs.sh on $(date '+%Y-%m-%d %H:%M:%S') on $(hostname)
@@ -109,13 +130,8 @@ echo "[$session finished with exit code \$status at \$(date '+%Y-%m-%d %H:%M')]"
 [ "\$status" -eq 0 ] && exit 0
 exec bash
 EOF
-    if [ -n "${DRY_RUN:-}" ]; then
-        echo "== $session (would run $script):"
-        echo "   $command"
-    else
-        tmux new-session -d -s "$session" "bash $ROOT/$script"
-        echo "Started '$session'  (watch: tmux attach -t $session   log: $log)"
-    fi
+    tmux new-session -d -s "$session" "bash $ROOT/$script"
+    echo "Started '$session'  (watch: tmux attach -t $session   log: $log)"
 done
 [ -n "${DRY_RUN:-}" ] && exit 0
 echo

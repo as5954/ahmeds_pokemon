@@ -35,7 +35,7 @@ sys.path.insert(0, str(PACKAGE))
 
 from features import bad_matchup, seed_all  # noqa: E402
 from opponents import TypeAwarePlayer, typebot_order  # noqa: E402
-from pool import sample_team  # noqa: E402
+from pool import sample_team, shuffled_move_orders  # noqa: E402
 from ppo import PolicyModel, as_tensors, load_policy  # noqa: E402
 from prototype_3v3 import (  # noqa: E402
     DEFAULT_SHOWDOWN_PORT, FORMAT, describe_action, make_env, reset_teams,
@@ -204,7 +204,9 @@ def evaluate_mode(
     opponent_rng_seed: int,
     max_concurrent_battles: int,
     showdown_port: int = DEFAULT_SHOWDOWN_PORT,
+    move_orders: list[dict[str, tuple[int, ...]]] | None = None,
 ) -> dict[str, Any]:
+    """move_orders[i], if given, reorders our Pokemon's moves in team pairing i."""
     games = len(team_pairs)
     worker_count = min(max_concurrent_battles, games)
     random.seed(opponent_rng_seed)
@@ -234,8 +236,11 @@ def evaluate_mode(
         battle_records: list[dict[str, Any]] = []
         for game_index in range(worker_index, games, worker_count):
             our_team, their_team = team_pairs[game_index]
+            our_move_orders = move_orders[game_index] if move_orders else None
+            # Passed only when used, so a normal evaluation calls reset_teams as before.
+            extra = {"our_move_orders": our_move_orders} if our_move_orders else {}
             observation, _, _, _ = reset_teams(
-                env, ours=our_team, theirs=their_team
+                env, ours=our_team, theirs=their_team, **extra
             )
             decisions = 0
             action_summary: Counter[str] = Counter()
@@ -307,6 +312,10 @@ def evaluate_mode(
                 "mode": mode,
                 "agent_team": list(our_team),
                 "opponent_team": list(their_team),
+                "agent_move_orders": (
+                    {name: list(order) for name, order in our_move_orders.items()}
+                    if our_move_orders else None
+                ),
                 "winner": "agent" if won else "opponent" if lost else "tie",
                 "turns": int(battle.turn),
                 "decisions": decisions,
@@ -389,6 +398,7 @@ def evaluate_checkpoint(
     baseline_cache: Path,
     showdown_port: int = DEFAULT_SHOWDOWN_PORT,
     battle_records_path: Path | None = None,
+    move_order_seed: int | None = None,
 ) -> dict[str, Any]:
     uses_policy = any(mode in POLICY_MODES for mode in modes)
     if uses_policy and weights is None:
@@ -402,6 +412,13 @@ def evaluate_checkpoint(
         (sample_team(team_rng), sample_team(team_rng))
         for _ in range(games)
     ]
+    # Move-order test: the same pairings, but each of our Pokemon has its moves
+    # in a different order (every move in a new slot). Drawn from a separate RNG
+    # so the team pairings stay identical to the unshuffled evaluation.
+    move_orders = None
+    if move_order_seed is not None:
+        order_rng = random.Random(move_order_seed)
+        move_orders = [shuffled_move_orders(order_rng, ours) for ours, _ in team_pairs]
     opponent_rng_seed = (seed ^ 0x9E3779B97F4A7C15) & ((1 << 64) - 1)
     project_revision = _git_revision(ROOT)
     showdown_revision = _git_revision(ROOT.parent / "pokemon-showdown")
@@ -416,6 +433,8 @@ def evaluate_checkpoint(
         "showdown_commit": showdown_revision,
         "poke_env": "0.16.1",
     }
+    if move_order_seed is not None:  # absent otherwise, so existing cache keys still match
+        cache_config["move_order_seed"] = move_order_seed
     cache_key = json.dumps(cache_config, sort_keys=True)
     cache = (
         load_baseline_cache(baseline_cache)
@@ -452,7 +471,7 @@ def evaluate_checkpoint(
                 baseline = evaluate_mode(
                     opponent, None, mode, team_pairs, seed,
                     opponent_rng_seed,
-                    max_concurrent_battles, showdown_port,
+                    max_concurrent_battles, showdown_port, move_orders,
                 )
                 baseline_records = baseline.pop("battle_records")
                 mode_results[mode] = baseline
@@ -471,23 +490,26 @@ def evaluate_checkpoint(
                 mode_result = evaluate_mode(
                     opponent, model, mode, team_pairs, seed,
                     opponent_rng_seed,
-                    max_concurrent_battles, showdown_port,
+                    max_concurrent_battles, showdown_port, move_orders,
                 )
                 battle_records.extend(mode_result.pop("battle_records"))
                 mode_results[mode] = mode_result
         results[opponent] = [mode_results[mode] for mode in modes]
 
+    id_fields = {
+        "weights": str(weights.resolve()) if weights is not None else None,
+        "seed": seed,
+        "opponent_rng_seed": opponent_rng_seed,
+        "evaluation_fingerprint": cache_config["evaluation_fingerprint"],
+        "games": games,
+        "opponents": opponents,
+        "modes": modes,
+        "max_concurrent_battles": max_concurrent_battles,
+    }
+    if move_order_seed is not None:
+        id_fields["move_order_seed"] = move_order_seed
     evaluation_id = hashlib.sha256(
-        json.dumps({
-            "weights": str(weights.resolve()) if weights is not None else None,
-            "seed": seed,
-            "opponent_rng_seed": opponent_rng_seed,
-            "evaluation_fingerprint": cache_config["evaluation_fingerprint"],
-            "games": games,
-            "opponents": opponents,
-            "modes": modes,
-            "max_concurrent_battles": max_concurrent_battles,
-        }, sort_keys=True).encode("utf-8")
+        json.dumps(id_fields, sort_keys=True).encode("utf-8")
     ).hexdigest()[:16]
     for record in battle_records:
         record["evaluation_id"] = evaluation_id
@@ -516,6 +538,14 @@ def evaluate_checkpoint(
         },
         "opponents": list(opponents),
         "max_concurrent_battles": max_concurrent_battles,
+        "move_order_shuffle": (
+            None if move_order_seed is None else {
+                "seed": move_order_seed,
+                "scheme": "per team pairing, each of the agent's Pokemon gets a "
+                          "random derangement of its four moves (no move keeps "
+                          "its slot); the opponent's team is unchanged",
+            }
+        ),
         "results": results,
         "battle_records": {
             "schema_version": 1,
@@ -571,6 +601,11 @@ def main() -> None:
         "--showdown-port", type=int, default=DEFAULT_SHOWDOWN_PORT,
         help="Port of the local Showdown server (default 8000).",
     )
+    parser.add_argument(
+        "--shuffle-moves-seed", type=int,
+        help="Move-order test: give each of our Pokemon its moves in a new order "
+             "(seeded; the team pairings are unchanged). Omit for a normal evaluation.",
+    )
     args = parser.parse_args()
     if args.battles < 1:
         parser.error("--battles must be positive")
@@ -611,6 +646,7 @@ def main() -> None:
         baseline_cache,
         args.showdown_port,
         battle_records_path,
+        args.shuffle_moves_seed,
     )
     rendered = json.dumps(report, indent=2)
     print(rendered)

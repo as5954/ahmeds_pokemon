@@ -1,0 +1,9 @@
+\section{Future Work}
+\label{sec:future}
+
+\begin{itemize}
+  \item \textbf{Adaptive opponents.} RQ3--4 suggest that the agent neither overfits typebot nor is held back by its easy opponents. The next test is opponents that adapt: our trainer already supports frozen historical snapshots, and a league or PSRO-style population~\citep{lanctot2017psro, vinyals2019alphastar} would test whether self-play lifts the 60\% plateau.
+  \item \textbf{Entity-based policy.} The scorer gained by treating moves as objects. An attention encoder over all Pok\'emon and their moves~\citep{vaswani2017attention} would extend this prior to the whole state, learn matchups as relations between entities, and remove the context network's dependence on move order.
+  \item \textbf{Lookahead for switching.} Showdown is a simulator, so a shallow search over the opponent's likely replies and the damage dice, guided by our policy and critic, could target the main weakness, staying in bad matchups. Predicting the opponent's next action as an auxiliary task is a cheaper option.
+  \item \textbf{Firmer conclusions.} Five or more seeds, a learning-rate sweep for each architecture, longer \Flat\ runs, and a re-run of the original agent under the final protocol would settle RQ2a and RQ4 and the motivating slot-0 result.
+\end{itemize}

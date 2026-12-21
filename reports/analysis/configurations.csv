@@ -1,3 +1,5 @@
 condition,architecture,reward,features,training_opponent,seeds,min_decisions,mean_training_hours
-shared,shared,win,full,curriculum,"42, 43",1000k,11.7 h
-slot,slot,win,full,curriculum,"42, 43",1000k,12.9 h
+shared,shared,win,full,curriculum,"42, 43, 44",1000k,11.7 h
+slot,slot,win,full,curriculum,"42, 43, 44",1000k,13.2 h
+separate,separate,win,full,curriculum,"42, 43, 44",1000k,12.7 h
+slot_typebot,slot,win,full,typebot,"42, 43, 44",1000k,13.3 h
