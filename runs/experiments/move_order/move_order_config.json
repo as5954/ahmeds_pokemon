@@ -1,0 +1,18 @@
+{
+  "started": "2026-12-21T16:53:53.100786+00:00",
+  "project_commit": null,
+  "runs": {
+    "shared": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/shared_20261208_155856",
+    "separate": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/separate_20261218_144646",
+    "slot": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/slot_20261208_165622",
+    "slot_typebot": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/slot_typebot_20261218_144651"
+  },
+  "eval_seed": 2027,
+  "shuffle_seed": 7,
+  "battles": 500,
+  "opponents": [
+    "typebot",
+    "heuristic"
+  ],
+  "max_concurrent_battles": 10
+}

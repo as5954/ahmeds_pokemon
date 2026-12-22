@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import fcntl
 import json
 import os
 import queue
@@ -136,6 +137,7 @@ class SharedState:
 
     def __init__(self, ports: list[int]) -> None:
         self.ports = PortPool(ports)
+        self.servers: ShowdownFleet | None = None  # set once the servers are up
         self.evaluations = ThreadPoolExecutor(
             max_workers=len(ports), thread_name_prefix="evaluation"
         )
@@ -145,6 +147,16 @@ class SharedState:
         self._stopping = False
         self._children: set[subprocess.Popen[str]] = set()
         self._children_lock = threading.Lock()
+
+    def restart_server(self, command: list[str], reason: str) -> None:
+        """Before a retry: replace the Showdown server the command was using."""
+        port = command_port(command)
+        if self.servers is None or port is None:
+            return
+        try:
+            self.servers.restart(port, reason)
+        except Exception as error:  # a failed restart must not hide the original problem
+            print(f"Could not restart the Showdown server on port {port}: {error}", flush=True)
 
     def run_logged(
         self,
@@ -237,7 +249,120 @@ def stop_process_group(process: subprocess.Popen[bytes]) -> None:
 
 
 @contextmanager
-def showdown_servers(ports: list[int], launch: bool, log_dir: Path) -> Iterator[None]:
+def showdown_start_lock() -> Iterator[None]:
+    """Let only one run at a time build Showdown and start its servers.
+
+    Every run builds into the same SHOWDOWN_DIR/dist. Runs launched together
+    (e.g. launch_report_runs.sh extra_seeds) used to build at the same moment,
+    overwrite each other's files and fail with "Building Showdown failed".
+    Waiting runs print a note and continue once the lock is free.
+    """
+    path = SHOWDOWN_DIR / ".run_scale_start.lock"
+    try:
+        handle = path.open("a")
+    except OSError:
+        yield  # cannot create the lock file: behave as before
+        return
+    with handle:
+        locked = False
+        try:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("Another run is building/starting Showdown; waiting for it...", flush=True)
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            locked = True
+        except OSError:
+            pass  # filesystem without locking support: behave as before
+        try:
+            yield
+        finally:
+            if locked:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def build_showdown(build_log: Path, attempts: int = 2) -> None:
+    for attempt in range(1, attempts + 1):
+        with build_log.open("wb" if attempt == 1 else "ab") as stream:
+            if attempt > 1:
+                stream.write(f"\n--- retry {attempt} of {attempts} ---\n".encode())
+                stream.flush()
+            ok = subprocess.run(["node", "build"], cwd=SHOWDOWN_DIR, stdout=stream,
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode == 0
+        if ok:
+            return
+    raise SystemExit(f"Building Showdown failed; see {build_log}")
+
+
+class ShowdownFleet:
+    """The Showdown servers of one run, with a way to replace a single one.
+
+    A server can stop answering while its process stays alive; poke-env then
+    waits forever, so a retry on the same server freezes again. restart(port)
+    stops that server and starts a fresh one on the same port. Callers hold the
+    port's lease, so no other job is using it.
+    """
+
+    def __init__(self, log_dir: Path, instances_root: Path | None) -> None:
+        self.log_dir = log_dir
+        self.instances_root = instances_root  # None: servers we did not start
+        self.processes: dict[int, subprocess.Popen[bytes]] = {}
+        self.streams: dict[int, Any] = {}
+        self.restarts: dict[int, int] = {}
+        self._lock = threading.Lock()
+
+    def start(self, port: int, instance_name: str, log: Path) -> subprocess.Popen[bytes]:
+        assert self.instances_root is not None
+        instance = make_showdown_instance(self.instances_root / instance_name)
+        stream = log.open("wb")
+        process = subprocess.Popen(
+            ["node", "pokemon-showdown", "start", "--no-security",
+             "--skip-build", str(port)],
+            cwd=instance,
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        with self._lock:
+            self.processes[port] = process
+            self.streams[port] = stream
+        return process
+
+    def restart(self, port: int, reason: str = "") -> bool:
+        """Replace the server on port. Returns False if this run did not start it."""
+        if self.instances_root is None or port not in self.processes:
+            return False
+        with self._lock:
+            old, stream = self.processes[port], self.streams[port]
+            count = self.restarts[port] = self.restarts.get(port, 0) + 1
+        stop_process_group(old)
+        stream.close()
+        log = self.log_dir / f"showdown_{port}.restart{count}.log"
+        print(f"Restarting the Showdown server on port {port}"
+              f"{f' ({reason})' if reason else ''}; log: {log.name}", flush=True)
+        process = self.start(port, f"{port}_restart{count}", log)
+        wait_for_showdown(port, process, log)
+        return True
+
+    def stop_all(self) -> None:
+        with self._lock:
+            items = list(self.processes.items())
+        for port, process in items:
+            stop_process_group(process)
+            self.streams[port].close()
+
+
+def command_port(command: list[str]) -> int | None:
+    """The --showdown-port value in a trainer or evaluator command, if any."""
+    try:
+        return int(command[command.index("--showdown-port") + 1])
+    except (ValueError, IndexError):
+        return None
+
+
+@contextmanager
+def showdown_servers(ports: list[int], launch: bool, log_dir: Path) -> Iterator[ShowdownFleet]:
     """Check (or, with launch=True, start and later stop) Showdown servers."""
     if not launch:
         missing = [port for port in ports if not showdown_ready(port)]
@@ -246,7 +371,7 @@ def showdown_servers(ports: list[int], launch: bool, log_dir: Path) -> Iterator[
                 f"No Showdown server answering on port(s) {missing}. Start them "
                 "(see experiments/README.md) or pass --launch-showdown."
             )
-        yield
+        yield ShowdownFleet(log_dir, None)
         return
 
     busy = [port for port in ports if showdown_ready(port)]
@@ -255,34 +380,25 @@ def showdown_servers(ports: list[int], launch: bool, log_dir: Path) -> Iterator[
             f"Port(s) {busy} already have a server; stop it or drop --launch-showdown."
         )
     # Showdown builds into dist/ once; every instance then starts with --skip-build.
+    # The lock is held until this run's servers are up, so no other run rebuilds
+    # dist/ while they are loading it.
     build_log = log_dir / "showdown_build.log"
-    with build_log.open("wb") as stream:
-        if subprocess.run(["node", "build"], cwd=SHOWDOWN_DIR, stdout=stream,
-                          stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode:
-            raise SystemExit(f"Building Showdown failed; see {build_log}")
-    instances_root = Path(tempfile.mkdtemp(prefix=".showdown-", dir=log_dir))
     with ExitStack() as stack:
-        stack.callback(shutil.rmtree, instances_root, ignore_errors=True)
-        processes: list[tuple[int, subprocess.Popen[bytes], Path]] = []
-        for port in ports:
-            instance = make_showdown_instance(instances_root / str(port))
-            log = log_dir / f"showdown_{port}.log"
-            stream = stack.enter_context(log.open("wb"))
-            process = subprocess.Popen(
-                ["node", "pokemon-showdown", "start", "--no-security",
-                 "--skip-build", str(port)],
-                cwd=instance,
-                stdout=stream,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            stack.callback(stop_process_group, process)
-            processes.append((port, process, log))
-        for port, process, log in processes:
-            wait_for_showdown(port, process, log)
+        with showdown_start_lock():
+            build_showdown(build_log)
+            instances_root = Path(tempfile.mkdtemp(prefix=".showdown-", dir=log_dir))
+            stack.callback(shutil.rmtree, instances_root, ignore_errors=True)
+            fleet = ShowdownFleet(log_dir, instances_root)
+            stack.callback(fleet.stop_all)
+            started = [
+                (port, fleet.start(port, str(port), log_dir / f"showdown_{port}.log"),
+                 log_dir / f"showdown_{port}.log")
+                for port in ports
+            ]
+            for port, process, log in started:
+                wait_for_showdown(port, process, log)
         print(f"Showdown servers ready on ports {ports}", flush=True)
-        yield
+        yield fleet
 
 
 def _link_or_copy(source: str, destination: str) -> None:
@@ -617,6 +733,7 @@ def run_training(
                 f"{saved_steps:,} decisions [restart {attempt} of {restarts}]",
                 flush=True,
             )
+            shared.restart_server(command, f"seed {seed} trainer stalled")
 
 
 def run_evaluation(
@@ -636,6 +753,7 @@ def run_evaluation(
         log_path.replace(log_path.with_name(f"{log_path.stem}.timedout.log"))
         print(f"{log_path.parent.name} {log_path.name}: {error}; retrying once",
               flush=True)
+        shared.restart_server(command, f"{log_path.name} timed out")
         shared.run_logged(command, log_path, **watch)
 
 
@@ -1171,7 +1289,8 @@ def end_session(mode: str) -> None:
 def run_experiment(args: argparse.Namespace) -> int:
     """Train every seed and return how many succeeded."""
     shared = SharedState(args.showdown_ports)
-    with showdown_servers(args.showdown_ports, args.launch_showdown, args.output):
+    with showdown_servers(args.showdown_ports, args.launch_showdown, args.output) as servers:
+        shared.servers = servers
         seed_pool = ThreadPoolExecutor(
             max_workers=len(args.seeds), thread_name_prefix="seed"
         )

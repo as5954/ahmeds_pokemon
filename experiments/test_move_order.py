@@ -114,3 +114,110 @@ class DriverTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShowdownStartLockTests(unittest.TestCase):
+    def test_second_run_waits_until_the_first_has_started_its_servers(self) -> None:
+        import threading
+        import time
+        from experiments import run_scale
+
+        events: list[str] = []
+        with TemporaryDirectory() as directory, \
+                patch.object(run_scale, "SHOWDOWN_DIR", Path(directory)):
+            first_has_lock = threading.Event()
+
+            def first() -> None:
+                with run_scale.showdown_start_lock():
+                    events.append("first in")
+                    first_has_lock.set()
+                    time.sleep(0.3)
+                    events.append("first out")
+
+            def second() -> None:
+                first_has_lock.wait()
+                with run_scale.showdown_start_lock():
+                    events.append("second in")
+
+            threads = [threading.Thread(target=first), threading.Thread(target=second)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(5)
+        self.assertEqual(events, ["first in", "first out", "second in"])
+
+    def test_build_is_retried_once_before_failing(self) -> None:
+        from experiments import run_scale
+
+        results = iter([SimpleNamespace(returncode=1), SimpleNamespace(returncode=0)])
+        with TemporaryDirectory() as directory, \
+                patch.object(run_scale.subprocess, "run", side_effect=lambda *a, **k: next(results)) as run:
+            run_scale.build_showdown(Path(directory) / "build.log")
+        self.assertEqual(run.call_count, 2)
+        with TemporaryDirectory() as directory, \
+                patch.object(run_scale.subprocess, "run", return_value=SimpleNamespace(returncode=1)):
+            with self.assertRaises(SystemExit):
+                run_scale.build_showdown(Path(directory) / "build.log")
+
+
+class ServerRestartOnRetryTests(unittest.TestCase):
+    def make_shared(self):
+        from unittest.mock import MagicMock
+        from experiments import run_scale
+
+        shared = run_scale.SharedState([9200])
+        shared.servers = MagicMock()
+        return run_scale, shared
+
+    def test_stalled_trainer_gets_a_fresh_server_before_restarting(self) -> None:
+        run_scale, shared = self.make_shared()
+        command = ["python", "train", "--showdown-port", "9200"]
+        calls = iter([run_scale.ProcessStalled("no battle for 10 min"), None])
+
+        def run_logged(*_args, **_kwargs):
+            outcome = next(calls)
+            if outcome is not None:
+                raise outcome
+
+        with TemporaryDirectory() as directory, \
+                patch.object(shared, "run_logged", side_effect=run_logged), \
+                patch.object(run_scale, "latest_checkpoint", return_value=(0, None)):
+            log = Path(directory) / "train.log"
+            log.touch()
+            run_scale.run_training(
+                SimpleNamespace(stall_minutes=10, stall_restarts=3), shared, 46,
+                command, log, Path(directory), Path(directory) / "ckpt.pt", {},
+            )
+        shared.servers.restart.assert_called_once()
+        self.assertEqual(shared.servers.restart.call_args.args[0], 9200)
+
+    def test_timed_out_evaluation_gets_a_fresh_server_before_its_retry(self) -> None:
+        run_scale, shared = self.make_shared()
+        command = ["python", "evaluate.py", "--showdown-port", "9200"]
+        calls = iter([run_scale.ProcessStalled("still running after 30 min"), None])
+
+        def run_logged(*_args, **_kwargs):
+            outcome = next(calls)
+            if outcome is not None:
+                raise outcome
+
+        with TemporaryDirectory() as directory, \
+                patch.object(shared, "run_logged", side_effect=run_logged):
+            log = Path(directory) / "evaluation.log"
+            log.touch()
+            run_scale.run_evaluation(SimpleNamespace(), shared, command, log, 30)
+        shared.servers.restart.assert_called_once()
+        self.assertEqual(shared.servers.restart.call_args.args[0], 9200)
+
+    def test_restart_problems_never_hide_the_retry(self) -> None:
+        run_scale, shared = self.make_shared()
+        shared.servers.restart.side_effect = RuntimeError("port busy")
+        shared.restart_server(["x", "--showdown-port", "9200"], "test")  # must not raise
+        shared.restart_server(["x"], "no port in command")  # nothing to restart
+        self.assertEqual(shared.servers.restart.call_count, 1)
+
+    def test_external_servers_are_left_alone(self) -> None:
+        from experiments import run_scale
+
+        fleet = run_scale.ShowdownFleet(Path("/nonexistent"), None)
+        self.assertFalse(fleet.restart(9200))

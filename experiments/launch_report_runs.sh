@@ -98,6 +98,16 @@ for session in "${sessions[@]}"; do
         typebot4546) [ -d "$TYPEBOT_RUN" ] || { echo "$TYPEBOT_RUN not found (set TYPEBOT_RUN)." >&2; problems=1; } ;;
     esac
 done
+# Showdown needs Node.js 22+. Sessions put the bundled Node first on PATH, so check
+# the version they will actually get (the system one on this cluster is 18).
+NODE_DIR="$ROOT/node-v22.20.0-linux-x64/bin"
+node_version="$(PATH="$NODE_DIR:$PATH" node --version 2>/dev/null || echo none)"
+node_major="${node_version#v}"; node_major="${node_major%%.*}"
+if ! [[ "$node_major" =~ ^[0-9]+$ ]] || [ "$node_major" -lt 22 ]; then
+    echo "Showdown needs Node.js 22 or later, but the sessions would use: $node_version" >&2
+    echo "Unpack the bundled Node into the project folder:  tar -xJf node-v22.20.0-linux-x64.tar.xz" >&2
+    problems=1
+fi
 [ -f "$SMTP_ENV_FILE" ] || echo "Note: $SMTP_ENV_FILE not found, so no emails will be sent (see the top of this script)."
 if [ "$problems" -ne 0 ] && [ -z "${DRY_RUN:-}" ]; then
     echo "Nothing started." >&2
@@ -123,6 +133,7 @@ export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_TH
 export CUDA_VISIBLE_DEVICES=""
 export PATH="$ROOT/node-v22.20.0-linux-x64/bin:\$PATH"
 source .venv/bin/activate
+echo "[\$(date '+%Y-%m-%d %H:%M') on \$(hostname), Node \$(node --version 2>/dev/null || echo missing)]" | tee -a "$log"
 $command 2>&1 | tee -a "$log"
 status=\${PIPESTATUS[0]}
 echo "[$session finished with exit code \$status at \$(date '+%Y-%m-%d %H:%M')]" | tee -a "$log"
