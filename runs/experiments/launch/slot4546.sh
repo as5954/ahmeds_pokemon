@@ -1,5 +1,5 @@
 #!/bin/bash
-# Started by experiments/launch_report_runs.sh on 2026-12-21 16:51:34 on ogg
+# Started by experiments/launch_report_runs.sh on 2026-12-22 21:37:41 on ogg
 cd "/homes/spf35/ahmed_pokemon"
 [ -f "/homes/spf35/.smtp_env" ] && . "/homes/spf35/.smtp_env"
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
