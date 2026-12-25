@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 import sys
 import threading
@@ -16,6 +17,10 @@ from experiments.metrics import wilson_interval
 from experiments.run_scale import (
     PortPool,
     ProcessStalled,
+<<<<<<< HEAD
+=======
+    failed_seed_details,
+>>>>>>> Full_logs-with-new-arch
     SharedState,
     checkpoint_from_evaluation,
     checkpoint_targets,
@@ -24,9 +29,11 @@ from experiments.run_scale import (
     latest_checkpoint,
     numbered_policy_steps,
     resolve_manifest_checkpoint,
+    evaluation_rows,
     run_seed,
     run_training,
     training_budget,
+    update_results_csv,
 )
 from pokemon_3v3_pool_ppo.prototype_3v3 import prepare_training_logs
 
@@ -411,7 +418,17 @@ class CheckpointProvenanceTests(unittest.TestCase):
             record = json.loads(
                 (root / "experiment_log.jsonl").read_text(encoding="utf-8")
             )
+            seed_rows = list(csv.DictReader(
+                (output / "results.csv").read_text(encoding="utf-8").splitlines()))
+            run_rows = list(csv.DictReader(
+                (root / "results.csv").read_text(encoding="utf-8").splitlines()))
 
+        self.assertEqual(
+            [(row["decisions"], row["opponent"], row["mode"], row["wins"]) for row in seed_rows],
+            [("1000", "typebot", "greedy", "10"), ("1000", "typebot", "sampled", "10"),
+             ("1000", "heuristic", "greedy", "10"), ("1000", "heuristic", "sampled", "10")],
+        )
+        self.assertEqual(run_rows, seed_rows)
         self.assertEqual(
             [
                 (entry["opponent"], entry["mode"])
@@ -428,6 +445,95 @@ class CheckpointProvenanceTests(unittest.TestCase):
             record["checkpoint_evaluations"][0]["target_decisions"], 1000
         )
         self.assertEqual(record["config"]["entropy"], 0.01)
+
+    def test_stuck_checkpoint_evaluation_is_skipped_and_final_still_runs(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "seed_42"
+            output.mkdir()
+            torch.save({"steps": 2000, "training_elapsed_seconds": 20.0,
+                        "decision_count_exact": True}, output / "training_checkpoint.pt")
+            for steps in (1000, 2000):
+                (output / f"policy_{steps:08d}.pt").touch()
+            (output / "policy.pt").touch()
+            calls = []
+
+            def fake_run_logged(command, log_path, **watch):
+                json_path = Path(command[command.index("--output-json") + 1])
+                weights = command[command.index("--weights") + 1]
+                calls.append((json_path.name, watch.get("timeout_seconds")))
+                log_path.write_text("", encoding="utf-8")
+                if json_path.name == "evaluation_000001000decisions.json":
+                    raise ProcessStalled("still running after 30 min")
+                modes = command[command.index("--modes") + 1:command.index("--battles")]
+                json_path.write_text(json.dumps({
+                    "weights": weights,
+                    "results": {
+                        opponent: [{"mode": mode, "battles": 20, "wins": 10,
+                                    "win_rate": 0.5, "wilson_95": [0.3, 0.7]}
+                                   for mode in modes]
+                        for opponent in ("typebot", "heuristic")
+                    },
+                }), encoding="utf-8")
+
+            args = SimpleNamespace(
+                total_decisions=2000, checkpoint_decisions=1000, opponent="curriculum",
+                rollout=256, learning_rate=0.0003, architecture="slot", reward="win",
+                legacy_features=False, intermediate_eval_battles=20, eval_battles=500,
+                eval_seed=2027, max_concurrent_battles=1, showdown_ports=[8000],
+                full_eval_seeds={42}, resume=True,
+                eval_opponents=["typebot", "heuristic"],
+                checkpoint_eval_modes=["greedy", "sampled"],
+                checkpoint_eval_opponents=["typebot", "heuristic"],
+                eval_timeout_minutes=180, checkpoint_eval_timeout_minutes=30,
+            )
+            shared = SharedState([8000])
+            try:
+                with patch.object(shared, "run_logged", side_effect=fake_run_logged):
+                    self.assertTrue(run_seed(args, 42, root, shared))
+            finally:
+                shared.evaluations.shutdown(wait=True)
+            record = json.loads((root / "experiment_log.jsonl").read_text(encoding="utf-8"))
+            details = failed_seed_details(root, [42])
+            final_exists = (output / "evaluation_final.json").is_file()
+            timed_out_log_exists = (
+                output / "evaluation_000001000decisions.timedout.log").is_file()
+
+        self.assertEqual(calls, [
+            ("evaluation_000001000decisions.json", 1800),
+            ("evaluation_000001000decisions.json", 1800),
+            ("evaluation_000002000decisions.json", 1800),
+            ("evaluation_final.json", 10800),
+        ])
+        self.assertTrue(final_exists)
+        self.assertTrue(timed_out_log_exists)
+        self.assertEqual(record["status"], "completed")
+        statuses = [(entry["target_decisions"], entry["status"])
+                    for entry in record["checkpoint_evaluations"]]
+        self.assertEqual(statuses[0], (1000, "timed_out"))
+        self.assertEqual({status for _, status in statuses[1:]}, {"completed"})
+        self.assertEqual(len(details), 1)
+        self.assertIn("skipped after timing out twice at 1000", details[0])
+
+    def test_email_details_name_each_failed_seed_from_its_latest_record(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            records = [
+                {"seed": 44, "status": "failed", "error": "old", "log": "a.log"},
+                {"seed": 43, "status": "completed"},
+                {"seed": 44, "status": "failed", "error": "still running after 180 min",
+                 "log": "b.log"},
+                {"seed": 42, "status": "failed", "error": "x", "log": "c.log"},
+                {"seed": 42, "status": "completed"},
+            ]
+            (root / "experiment_log.jsonl").write_text(
+                "".join(json.dumps(r) + "\n" for r in records) + "not json\n",
+                encoding="utf-8")
+            details = failed_seed_details(root, [42, 43, 44])
+            missing = failed_seed_details(root / "missing", [44])
+
+        self.assertEqual(details, ["seed 44 failed: still running after 180 min\n  log: b.log"])
+        self.assertEqual(missing, [])
 
     def test_decision_training_command_forwards_budget_and_ppo_settings(self) -> None:
         with TemporaryDirectory() as directory:
@@ -515,6 +621,88 @@ class CheckpointProvenanceTests(unittest.TestCase):
         self.assertNotIn("--time-limit-seconds", command)
 
 
+<<<<<<< HEAD
+=======
+class ResultsCsvTests(unittest.TestCase):
+    @staticmethod
+    def write_evaluation(path: Path, weights: str, wins: int, battles: int,
+                         modes=("greedy",)) -> None:
+        path.write_text(json.dumps({"weights": weights, "results": {"typebot": [
+            {"mode": mode, "battles": battles, "wins": wins, "ties": 0,
+             "win_rate": wins / battles, "wilson_95": [0.1, 0.9]} for mode in modes]}}),
+            encoding="utf-8")
+
+    def make_seed(self, root: Path, seed: int) -> Path:
+        output = root / f"seed_{seed}"
+        output.mkdir(parents=True)
+        (output / "checkpoint_manifest.jsonl").write_text(
+            json.dumps({"decisions": 25000, "training_seconds": 100.04}) + "\n"
+            + json.dumps({"decisions": 50000, "training_seconds": 200.0}) + "\n",
+            encoding="utf-8")
+        # Written out of order: rows must still come out sorted by checkpoint.
+        self.write_evaluation(evaluation_path_for(output, 50000, "decisions"),
+                              f"/cluster/seed_{seed}/policy_00050000.pt", 6, 10)
+        self.write_evaluation(evaluation_path_for(output, 25000, "decisions"),
+                              f"/cluster/seed_{seed}/policy_00025000.pt", 3, 10)
+        self.write_evaluation(output / "evaluation_final.json",
+                              f"/cluster/seed_{seed}/policy.pt", 300, 500,
+                              ("greedy", "first_move"))
+        return output
+
+    def test_rows_cover_every_checkpoint_then_the_final_evaluation(self) -> None:
+        with TemporaryDirectory() as directory:
+            output = self.make_seed(Path(directory), 42)
+            rows = evaluation_rows(output)
+
+        self.assertEqual(
+            [(r["stage"], r["decisions"], r["training_seconds"], r["mode"], r["wins"])
+             for r in rows],
+            [("checkpoint", 25000, 100.0, "greedy", 3), ("checkpoint", 50000, 200.0, "greedy", 6),
+             ("final", 50000, 200.0, "greedy", 300), ("final", 50000, 200.0, "first_move", 300)],
+        )
+        self.assertEqual({r["seed"] for r in rows}, {42})
+
+    def test_rebuilding_is_idempotent_and_combines_seeds_in_the_run_folder(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for seed in (43, 42):
+                self.make_seed(root, seed)
+            update_results_csv(root / "seed_42")
+            first = (root / "results.csv").read_text(encoding="utf-8")
+            update_results_csv(root / "seed_42")
+            update_results_csv(root / "seed_43")
+            second = (root / "results.csv").read_text(encoding="utf-8")
+            seed_rows = (root / "seed_43" / "results.csv").read_text(encoding="utf-8")
+
+        self.assertEqual(first, second)
+        rows = list(csv.DictReader(second.splitlines()))
+        self.assertEqual(len(rows), 8)
+        self.assertEqual([row["seed"] for row in rows], ["42"] * 4 + ["43"] * 4)
+        self.assertEqual(len(seed_rows.splitlines()), 5)
+
+    def test_half_written_evaluation_is_skipped_until_the_next_rebuild(self) -> None:
+        with TemporaryDirectory() as directory:
+            output = self.make_seed(Path(directory), 42)
+            evaluation_path_for(output, 75000, "decisions").write_text('{"weights": "/x/pol',
+                                                                       encoding="utf-8")
+            rows = evaluation_rows(output)
+
+        self.assertEqual(len(rows), 4)
+
+    def test_trainer_leaves_results_csv_alone_when_its_evaluation_is_off(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            results = root / "results.csv"
+            results.write_text("seed,stage\n42,final\n", encoding="utf-8")
+            prepare_training_logs(None, root / "training_metrics.csv",
+                                  root / "training_episodes.jsonl", ["steps"], ["steps"],
+                                  resuming=False)
+            contents = results.read_text(encoding="utf-8")
+
+        self.assertEqual(contents, "seed,stage\n42,final\n")
+
+
+>>>>>>> Full_logs-with-new-arch
 class WatchdogTests(unittest.TestCase):
     IDLE_CHILD = [sys.executable, "-c", "import time; time.sleep(60)"]
 

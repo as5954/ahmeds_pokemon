@@ -39,6 +39,15 @@ export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_TH
 export CUDA_VISIBLE_DEVICES=""
 
 OUTPUT="runs/experiments/${RUN_NAME:-run}_$(date +%Y%m%d_%H%M%S)"
+<<<<<<< HEAD
+=======
+# An --output among the arguments (e.g. adding seeds to an existing run) wins,
+# because argparse keeps the last one; show that folder, not the default.
+args=("$@")
+for ((i = 0; i < ${#args[@]} - 1; i++)); do
+    [ "${args[i]}" = "--output" ] && OUTPUT="${args[i + 1]}"
+done
+>>>>>>> Full_logs-with-new-arch
 echo "Host: $(hostname)  Node: $(node --version)  Output: $OUTPUT"
 
 # CPU priority: 19 = lowest (other users' work goes first), 0 = normal.

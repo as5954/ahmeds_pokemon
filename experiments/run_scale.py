@@ -9,9 +9,12 @@ Training budgets can be specified in elapsed minutes or cumulative decisions.
 from __future__ import annotations
 
 import argparse
+import csv
+import fcntl
 import json
 import os
 import queue
+import re
 import shutil
 import signal
 import smtplib
@@ -57,6 +60,11 @@ WATCH_INTERVAL_SECONDS = 30
 DEFAULT_STALL_MINUTES = 10
 DEFAULT_STALL_RESTARTS = 3
 DEFAULT_EVAL_TIMEOUT_MINUTES = 180
+<<<<<<< HEAD
+=======
+# A 100-battle checkpoint evaluation normally takes 2-5 minutes.
+DEFAULT_CHECKPOINT_EVAL_TIMEOUT_MINUTES = 30
+>>>>>>> Full_logs-with-new-arch
 
 
 class ProcessStalled(RuntimeError):
@@ -132,6 +140,7 @@ class SharedState:
 
     def __init__(self, ports: list[int]) -> None:
         self.ports = PortPool(ports)
+        self.servers: ShowdownFleet | None = None  # set once the servers are up
         self.evaluations = ThreadPoolExecutor(
             max_workers=len(ports), thread_name_prefix="evaluation"
         )
@@ -142,6 +151,19 @@ class SharedState:
         self._children: set[subprocess.Popen[str]] = set()
         self._children_lock = threading.Lock()
 
+<<<<<<< HEAD
+=======
+    def restart_server(self, command: list[str], reason: str) -> None:
+        """Before a retry: replace the Showdown server the command was using."""
+        port = command_port(command)
+        if self.servers is None or port is None:
+            return
+        try:
+            self.servers.restart(port, reason)
+        except Exception as error:  # a failed restart must not hide the original problem
+            print(f"Could not restart the Showdown server on port {port}: {error}", flush=True)
+
+>>>>>>> Full_logs-with-new-arch
     def run_logged(
         self,
         command: list[str],
@@ -233,7 +255,120 @@ def stop_process_group(process: subprocess.Popen[bytes]) -> None:
 
 
 @contextmanager
-def showdown_servers(ports: list[int], launch: bool, log_dir: Path) -> Iterator[None]:
+def showdown_start_lock() -> Iterator[None]:
+    """Let only one run at a time build Showdown and start its servers.
+
+    Every run builds into the same SHOWDOWN_DIR/dist. Runs launched together
+    (e.g. launch_report_runs.sh extra_seeds) used to build at the same moment,
+    overwrite each other's files and fail with "Building Showdown failed".
+    Waiting runs print a note and continue once the lock is free.
+    """
+    path = SHOWDOWN_DIR / ".run_scale_start.lock"
+    try:
+        handle = path.open("a")
+    except OSError:
+        yield  # cannot create the lock file: behave as before
+        return
+    with handle:
+        locked = False
+        try:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("Another run is building/starting Showdown; waiting for it...", flush=True)
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            locked = True
+        except OSError:
+            pass  # filesystem without locking support: behave as before
+        try:
+            yield
+        finally:
+            if locked:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def build_showdown(build_log: Path, attempts: int = 2) -> None:
+    for attempt in range(1, attempts + 1):
+        with build_log.open("wb" if attempt == 1 else "ab") as stream:
+            if attempt > 1:
+                stream.write(f"\n--- retry {attempt} of {attempts} ---\n".encode())
+                stream.flush()
+            ok = subprocess.run(["node", "build"], cwd=SHOWDOWN_DIR, stdout=stream,
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode == 0
+        if ok:
+            return
+    raise SystemExit(f"Building Showdown failed; see {build_log}")
+
+
+class ShowdownFleet:
+    """The Showdown servers of one run, with a way to replace a single one.
+
+    A server can stop answering while its process stays alive; poke-env then
+    waits forever, so a retry on the same server freezes again. restart(port)
+    stops that server and starts a fresh one on the same port. Callers hold the
+    port's lease, so no other job is using it.
+    """
+
+    def __init__(self, log_dir: Path, instances_root: Path | None) -> None:
+        self.log_dir = log_dir
+        self.instances_root = instances_root  # None: servers we did not start
+        self.processes: dict[int, subprocess.Popen[bytes]] = {}
+        self.streams: dict[int, Any] = {}
+        self.restarts: dict[int, int] = {}
+        self._lock = threading.Lock()
+
+    def start(self, port: int, instance_name: str, log: Path) -> subprocess.Popen[bytes]:
+        assert self.instances_root is not None
+        instance = make_showdown_instance(self.instances_root / instance_name)
+        stream = log.open("wb")
+        process = subprocess.Popen(
+            ["node", "pokemon-showdown", "start", "--no-security",
+             "--skip-build", str(port)],
+            cwd=instance,
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        with self._lock:
+            self.processes[port] = process
+            self.streams[port] = stream
+        return process
+
+    def restart(self, port: int, reason: str = "") -> bool:
+        """Replace the server on port. Returns False if this run did not start it."""
+        if self.instances_root is None or port not in self.processes:
+            return False
+        with self._lock:
+            old, stream = self.processes[port], self.streams[port]
+            count = self.restarts[port] = self.restarts.get(port, 0) + 1
+        stop_process_group(old)
+        stream.close()
+        log = self.log_dir / f"showdown_{port}.restart{count}.log"
+        print(f"Restarting the Showdown server on port {port}"
+              f"{f' ({reason})' if reason else ''}; log: {log.name}", flush=True)
+        process = self.start(port, f"{port}_restart{count}", log)
+        wait_for_showdown(port, process, log)
+        return True
+
+    def stop_all(self) -> None:
+        with self._lock:
+            items = list(self.processes.items())
+        for port, process in items:
+            stop_process_group(process)
+            self.streams[port].close()
+
+
+def command_port(command: list[str]) -> int | None:
+    """The --showdown-port value in a trainer or evaluator command, if any."""
+    try:
+        return int(command[command.index("--showdown-port") + 1])
+    except (ValueError, IndexError):
+        return None
+
+
+@contextmanager
+def showdown_servers(ports: list[int], launch: bool, log_dir: Path) -> Iterator[ShowdownFleet]:
     """Check (or, with launch=True, start and later stop) Showdown servers."""
     if not launch:
         missing = [port for port in ports if not showdown_ready(port)]
@@ -242,7 +377,7 @@ def showdown_servers(ports: list[int], launch: bool, log_dir: Path) -> Iterator[
                 f"No Showdown server answering on port(s) {missing}. Start them "
                 "(see experiments/README.md) or pass --launch-showdown."
             )
-        yield
+        yield ShowdownFleet(log_dir, None)
         return
 
     busy = [port for port in ports if showdown_ready(port)]
@@ -251,34 +386,25 @@ def showdown_servers(ports: list[int], launch: bool, log_dir: Path) -> Iterator[
             f"Port(s) {busy} already have a server; stop it or drop --launch-showdown."
         )
     # Showdown builds into dist/ once; every instance then starts with --skip-build.
+    # The lock is held until this run's servers are up, so no other run rebuilds
+    # dist/ while they are loading it.
     build_log = log_dir / "showdown_build.log"
-    with build_log.open("wb") as stream:
-        if subprocess.run(["node", "build"], cwd=SHOWDOWN_DIR, stdout=stream,
-                          stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode:
-            raise SystemExit(f"Building Showdown failed; see {build_log}")
-    instances_root = Path(tempfile.mkdtemp(prefix=".showdown-", dir=log_dir))
     with ExitStack() as stack:
-        stack.callback(shutil.rmtree, instances_root, ignore_errors=True)
-        processes: list[tuple[int, subprocess.Popen[bytes], Path]] = []
-        for port in ports:
-            instance = make_showdown_instance(instances_root / str(port))
-            log = log_dir / f"showdown_{port}.log"
-            stream = stack.enter_context(log.open("wb"))
-            process = subprocess.Popen(
-                ["node", "pokemon-showdown", "start", "--no-security",
-                 "--skip-build", str(port)],
-                cwd=instance,
-                stdout=stream,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            stack.callback(stop_process_group, process)
-            processes.append((port, process, log))
-        for port, process, log in processes:
-            wait_for_showdown(port, process, log)
+        with showdown_start_lock():
+            build_showdown(build_log)
+            instances_root = Path(tempfile.mkdtemp(prefix=".showdown-", dir=log_dir))
+            stack.callback(shutil.rmtree, instances_root, ignore_errors=True)
+            fleet = ShowdownFleet(log_dir, instances_root)
+            stack.callback(fleet.stop_all)
+            started = [
+                (port, fleet.start(port, str(port), log_dir / f"showdown_{port}.log"),
+                 log_dir / f"showdown_{port}.log")
+                for port in ports
+            ]
+            for port, process, log in started:
+                wait_for_showdown(port, process, log)
         print(f"Showdown servers ready on ports {ports}", flush=True)
-        yield
+        yield fleet
 
 
 def _link_or_copy(source: str, destination: str) -> None:
@@ -438,6 +564,98 @@ def resolve_manifest_checkpoint(output: Path, entry: dict[str, Any]) -> Path | N
     return recorded_path if recorded_path.is_file() else None
 
 
+RESULTS_FIELDS = [
+    "seed", "stage", "decisions", "training_seconds", "opponent", "mode",
+    "battles", "wins", "ties", "win_rate", "wilson_low", "wilson_high", "evaluation",
+]
+_results_lock = threading.Lock()
+EVALUATION_FILE = re.compile(r"^evaluation_(\d+)(decisions|s)\.json$")
+
+
+def evaluation_rows(seed_output: Path) -> list[dict[str, Any]]:
+    """One row per evaluated (checkpoint, opponent, mode), from the evaluation JSONs.
+
+    The JSON files are the source of truth, so the CSV can always be rebuilt
+    from them: resumes, retries and re-runs never duplicate or lose a row.
+    """
+    seed_text = seed_output.name.removeprefix("seed_")
+    seed = int(seed_text) if seed_text.isdigit() else seed_text
+    seconds: dict[int, float] = {}
+    manifest = seed_output / "checkpoint_manifest.jsonl"
+    if manifest.is_file():
+        for line in manifest.read_text(encoding="utf-8").splitlines():
+            try:
+                entry = json.loads(line)
+                seconds[int(entry["decisions"])] = float(entry["training_seconds"])
+            except (ValueError, KeyError, TypeError):
+                continue
+    sources: list[tuple[str, Path]] = sorted(
+        (("checkpoint", path) for path in seed_output.glob("evaluation_*.json")
+         if EVALUATION_FILE.match(path.name)),
+        key=lambda item: item[1].name,
+    )
+    final = seed_output / "evaluation_final.json"
+    if final.is_file():
+        sources.append(("final", final))
+
+    rows: list[dict[str, Any]] = []
+    for stage, path in sources:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue  # being written right now; the next rebuild picks it up
+        try:
+            decisions: int | None = numbered_policy_steps(data.get("weights") or "")
+        except ValueError:
+            decisions = max(seconds) if stage == "final" and seconds else None
+        for opponent, results in (data.get("results") or {}).items():
+            for result in results if isinstance(results, list) else []:
+                wilson = result.get("wilson_95") or [None, None]
+                rows.append({
+                    "seed": seed,
+                    "stage": stage,
+                    "decisions": decisions if decisions is not None else "",
+                    "training_seconds": (round(seconds[decisions], 1)
+                                         if decisions in seconds else ""),
+                    "opponent": opponent,
+                    "mode": result.get("mode", ""),
+                    "battles": result.get("battles", ""),
+                    "wins": result.get("wins", ""),
+                    "ties": result.get("ties", ""),
+                    "win_rate": result.get("win_rate", ""),
+                    "wilson_low": wilson[0],
+                    "wilson_high": wilson[1],
+                    "evaluation": path.name,
+                })
+    return rows
+
+
+def write_csv_atomically(path: Path, rows: list[dict[str, Any]]) -> None:
+    temporary = path.with_name(path.name + ".tmp")
+    with temporary.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=RESULTS_FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+    os.replace(temporary, path)
+
+
+def update_results_csv(seed_output: Path) -> None:
+    """Rewrite seed_N/results.csv and the run's combined results.csv.
+
+    Never raises: a problem writing the summary must not fail a training run.
+    """
+    try:
+        with _results_lock:
+            write_csv_atomically(seed_output / "results.csv", evaluation_rows(seed_output))
+            run_root = seed_output.parent
+            rows = [row for folder in sorted(run_root.glob("seed_*")) if folder.is_dir()
+                    for row in evaluation_rows(folder)]
+            write_csv_atomically(run_root / "results.csv", rows)
+    except OSError as error:
+        print(f"warning: could not update results.csv in {seed_output}: {error}",
+              flush=True)
+
+
 def append_jsonl(path: Path, record: dict[str, Any], lock: threading.Lock) -> None:
     with lock, path.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(record, sort_keys=True) + "\n")
@@ -521,6 +739,10 @@ def run_training(
                 f"{saved_steps:,} decisions [restart {attempt} of {restarts}]",
                 flush=True,
             )
+<<<<<<< HEAD
+=======
+            shared.restart_server(command, f"seed {seed} trainer stalled")
+>>>>>>> Full_logs-with-new-arch
 
 
 def run_evaluation(
@@ -528,9 +750,17 @@ def run_evaluation(
     shared: SharedState,
     command: list[str],
     log_path: Path,
+<<<<<<< HEAD
 ) -> None:
     """Run an evaluator; if it exceeds the time limit, retry it once."""
     minutes = getattr(args, "eval_timeout_minutes", DEFAULT_EVAL_TIMEOUT_MINUTES)
+=======
+    minutes: float | None = None,
+) -> None:
+    """Run an evaluator; if it exceeds the time limit, retry it once."""
+    if minutes is None:
+        minutes = getattr(args, "eval_timeout_minutes", DEFAULT_EVAL_TIMEOUT_MINUTES)
+>>>>>>> Full_logs-with-new-arch
     watch = {"timeout_seconds": minutes * 60} if minutes > 0 else {}
     try:
         shared.run_logged(command, log_path, **watch)
@@ -538,6 +768,10 @@ def run_evaluation(
         log_path.replace(log_path.with_name(f"{log_path.stem}.timedout.log"))
         print(f"{log_path.parent.name} {log_path.name}: {error}; retrying once",
               flush=True)
+<<<<<<< HEAD
+=======
+        shared.restart_server(command, f"{log_path.name} timed out")
+>>>>>>> Full_logs-with-new-arch
         shared.run_logged(command, log_path, **watch)
 
 
@@ -573,7 +807,13 @@ def run_checkpoint_evaluation(
                     port,
                 ),
                 log_path,
+                getattr(
+                    args,
+                    "checkpoint_eval_timeout_minutes",
+                    DEFAULT_CHECKPOINT_EVAL_TIMEOUT_MINUTES,
+                ),
             )
+    update_results_csv(evaluation_path.parent)
 
 
 def run_seed(
@@ -859,7 +1099,25 @@ def run_seed(
             pending = checkpoint["pending"]
             if pending is not None:
                 active_log = evaluation_log
-                pending.result()
+                try:
+                    pending.result()
+                except ProcessStalled as error:
+                    # One stuck checkpoint evaluation costs one point on the
+                    # learning curve; it must not stop the final evaluation.
+                    print(
+                        f"seed {seed}: skipping the checkpoint evaluation at "
+                        f"{target:,} {target_unit} ({error} twice)",
+                        flush=True,
+                    )
+                    record["checkpoint_evaluations"].append({
+                        target_field(target_unit): target,
+                        "target_unit": target_unit,
+                        "status": "timed_out",
+                        "reason": f"{error} (twice)",
+                        "evaluation": str(evaluation_path),
+                        "log": str(evaluation_log),
+                    })
+                    continue
             evaluation_result = json.loads(evaluation_path.read_text(encoding="utf-8"))
             evaluated_checkpoint = checkpoint_from_evaluation(
                 evaluation_path, target, target_unit
@@ -931,6 +1189,7 @@ def run_seed(
                     active_log,
                 )
             record["full_evaluation"] = str(evaluation_path)
+            update_results_csv(output)
             full_report = json.loads(evaluation_path.read_text(encoding="utf-8"))
             record["full_evaluation_results"] = full_report["results"]
     except (
@@ -946,10 +1205,54 @@ def run_seed(
     finally:
         record["finished_at"] = datetime.now(timezone.utc).isoformat()
         append_jsonl(run_root / "experiment_log.jsonl", record, shared.log_lock)
+        update_results_csv(output)
     print(f"seed {seed}: {record['status']}", flush=True)
     return record["status"] == "completed"
 
 
+<<<<<<< HEAD
+=======
+def failed_seed_details(run_root: Path, seeds: list[int]) -> list[str]:
+    """One line per seed whose latest record in experiment_log.jsonl failed."""
+    latest: dict[int, dict[str, Any]] = {}
+    try:
+        lines = (run_root / "experiment_log.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if record.get("seed") in seeds:
+            latest[record["seed"]] = record
+    details = []
+    for seed in seeds:
+        record = latest.get(seed)
+        if record is None:
+            continue
+        if record.get("status") == "failed":
+            details.append(
+                f"seed {seed} failed: {record.get('error')}\n"
+                f"  log: {record.get('log')}"
+            )
+        skipped = [
+            entry for entry in record.get("checkpoint_evaluations", [])
+            if entry.get("status") == "timed_out"
+        ]
+        if skipped:
+            targets = ", ".join(
+                f"{entry.get('target_decisions', entry.get('target_seconds'))}"
+                for entry in skipped
+            )
+            details.append(
+                f"seed {seed}: checkpoint evaluation skipped after timing out "
+                f"twice at {targets}; rerun with --resume to fill it in"
+            )
+    return details
+
+
+>>>>>>> Full_logs-with-new-arch
 def send_notification_email(to_address: str, subject: str, body: str) -> None:
     """Send a plain-text email using SMTP settings from the environment.
 
@@ -1007,7 +1310,12 @@ def end_session(mode: str) -> None:
 def run_experiment(args: argparse.Namespace) -> int:
     """Train every seed and return how many succeeded."""
     shared = SharedState(args.showdown_ports)
+<<<<<<< HEAD
     with showdown_servers(args.showdown_ports, args.launch_showdown, args.output):
+=======
+    with showdown_servers(args.showdown_ports, args.launch_showdown, args.output) as servers:
+        shared.servers = servers
+>>>>>>> Full_logs-with-new-arch
         seed_pool = ThreadPoolExecutor(
             max_workers=len(args.seeds), thread_name_prefix="seed"
         )
@@ -1145,7 +1453,20 @@ def main() -> None:
         "--eval-timeout-minutes",
         type=float,
         default=DEFAULT_EVAL_TIMEOUT_MINUTES,
+<<<<<<< HEAD
         help="Stop and retry once an evaluation running this long (0 disables).",
+=======
+        help="Stop and retry once a final evaluation running this long (0 disables).",
+    )
+    parser.add_argument(
+        "--checkpoint-eval-timeout-minutes",
+        type=float,
+        default=DEFAULT_CHECKPOINT_EVAL_TIMEOUT_MINUTES,
+        help=(
+            "Stop and retry once a checkpoint evaluation running this long; if "
+            "the retry also runs this long, that checkpoint is skipped (0 disables)."
+        ),
+>>>>>>> Full_logs-with-new-arch
     )
     parser.add_argument(
         "--notify-email",
@@ -1193,7 +1514,16 @@ def main() -> None:
         parser.error("--max-concurrent-battles must be positive")
     if args.servers < 1:
         parser.error("--servers must be positive")
+<<<<<<< HEAD
     if args.stall_minutes < 0 or args.stall_restarts < 0 or args.eval_timeout_minutes < 0:
+=======
+    if (
+        args.stall_minutes < 0
+        or args.stall_restarts < 0
+        or args.eval_timeout_minutes < 0
+        or args.checkpoint_eval_timeout_minutes < 0
+    ):
+>>>>>>> Full_logs-with-new-arch
         parser.error("--stall-minutes, --stall-restarts and --eval-timeout-minutes "
                      "cannot be negative")
     if not 1 <= args.base_port <= 65535 - args.servers + 1:
@@ -1226,11 +1556,24 @@ def main() -> None:
     interrupted = False
     try:
         succeeded = run_experiment(args)
+<<<<<<< HEAD
         status = "OK" if succeeded == len(args.seeds) else "PARTIAL"
+=======
+        if succeeded == len(args.seeds):
+            status = "OK"
+        else:
+            status = "PARTIAL" if succeeded else "FAILED"
+>>>>>>> Full_logs-with-new-arch
         summary = (
             f"Completed {succeeded}/{len(args.seeds)} seeds; "
             f"log: {args.output / 'experiment_log.jsonl'}"
         )
+<<<<<<< HEAD
+=======
+        failures = failed_seed_details(args.output, args.seeds)
+        if failures:
+            summary += "\n\n" + "\n".join(failures)
+>>>>>>> Full_logs-with-new-arch
         print(summary, flush=True)
     except KeyboardInterrupt:
         interrupted = True

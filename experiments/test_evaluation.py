@@ -307,7 +307,7 @@ class EvaluationBattleRecordTests(unittest.TestCase):
 
             def fake_evaluate_mode(
                 opponent, _model, mode, _pairs, seed, opponent_rng_seed,
-                _concurrency, _port,
+                _concurrency, _port, _move_orders=None,
             ):
                 return {
                     "mode": mode,
@@ -375,7 +375,7 @@ class EvaluationBattleRecordTests(unittest.TestCase):
 
             def fake_evaluate_mode(
                 opponent, _model, mode, _pairs, seed, opponent_rng_seed,
-                _concurrency, _port,
+                _concurrency, _port, _move_orders=None,
             ):
                 return {
                     "mode": mode,

@@ -1,0 +1,34 @@
+\section{Discussion}
+\label{sec:discussion}
+
+\textbf{How well is the problem solved?} With about 13 CPU-hours per seed, the best agent (\ScorerTB) wins \numWinScorerTBTB\% and \numWinScorerTBH\% of matched games against two rule-based bots. That is over six times the random agent, and 10--14 points above the better bot playing the same seats. This is strong play for the compute available, but not expert play.
+
+\textbf{What limits it?} Team matchup and dice decide many games.
+\begin{itemize}
+  \item Of the 500 typebot pairings, \numSlotNeverTB\% were never won by any \Scorer\ seed and \numSlotAlwaysTB\% were won by all three.
+  \item Only \numAnyNeverTB\% were lost by all 12 trained policies, so few losses are forced by the teams alone.
+  \item On \numSlotSplitTB\% of pairings the three \Scorer\ seeds disagree, so in-battle randomness and small policy differences decide much of the outcome.
+  \item Grouping pairings by how many of the five scripted agents won them shows where the scorer helps (Appendix Figure~\ref{fig:difficulty}). Its gain over \Flat\ is largest on contested pairings (\numDiffGainMediumTB\ points), where move choice decides the game. It is smaller on hard pairings (\numDiffGainHardTB), often lost whatever the policy does, and on easy ones (\numDiffGainEasyTB), which both win.
+\end{itemize}
+RQ4 shows that easy training opponents are not the main limit. RQ2 shows that value estimation is not either: all critics reach similar explained variance, low in absolute terms (about 0.3), as expected when outcomes are largely random given the visible state. What remains is behavioural. The agent rarely leaves a bad matchup, a decision that pays off only after the opponent's reply. It also cannot plan over the dice or remember more than our features record.
+
+\textbf{Why does scoring actions work?} The scorer's lead appears within the first 50k decisions and against \emph{all three} training opponents, including the random one (Appendix Figure~\ref{fig:trainopp}). It is a learning-efficiency effect, not exploitation of a particular opponent. We attribute it to the inductive bias. A flat head must learn which of 3{,}267 inputs describe ``its'' move, for 48 move instances spread over four indices. The scorer applies one function to 87 move features, so what it learns about Earthquake in slot~0 transfers immediately to Surf in slot~1. Comparing estimated damage, knock-out chance and usability across moves is easy for it. The flat heads have the same features and learn far more slowly, so the architecture is what makes the features usable. Neither the critic (RQ2) nor capacity (the two actors are within 5\% in size) explains the gap.
+
+\textbf{Strengths and weaknesses.}
+\begin{itemize}
+  \item \emph{Scorer:} fast, consistent across seeds, and generalises. It relies on hand-designed action features, including an approximate damage formula, and is only partly equivariant: its context network reads moves in order.
+  \item \emph{Flat heads:} need no action structure, which matters where actions have no natural features. They are slow, and with a shared trunk unreliable: one seed finished at 35\%.
+  \item \emph{PPO:} stable in every run (approximate KL $\approx0.03$), but data-hungry, at about 85k battles per seed.
+\end{itemize}
+
+\textbf{Limitations.}
+\begin{enumerate}
+  \item \emph{Three seeds per condition.} This bounds the permutation $p$ at 0.05 and makes the seed part of the bootstrap optimistic. RQ1 and RQ2b hold for every seed; RQ2a and RQ4 are only suggestive.
+  \item \emph{One hyperparameter setting}, tuned for neither architecture.
+  \item \Flat\ \emph{had not converged} at $10^6$ decisions.
+  \item \emph{One held-out opponent}, of the same rule-based kind as typebot. Generalisation to self-play or human opponents is untested.
+  \item \emph{A restricted domain}: 12 species with fixed sets, and no team building.
+  \item The motivating slot-0 audit is unarchived, and the original agent was not re-run under the final protocol.
+  \item Checkpoint points are noisy (100 battles each), so our claims rest on the final 500-battle evaluations.
+  \item Showdown's dice are not seeded: paired battles share teams but not luck.
+\end{enumerate}

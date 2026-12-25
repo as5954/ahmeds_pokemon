@@ -1,0 +1,4 @@
+\section{Personal Experience}
+\label{sec:personal}
+
+Much more of the project was engineering than we expected. \texttt{poke-env} waits for server messages without a timeout, so on shared cluster machines a lost message could leave a run idle for hours. A watchdog that restarts stalled trainers from their last checkpoint made twelve 13-hour runs possible. Our explanation also changed as evidence came in. We built the scorer to fix a ``slot-0 collapse''. Once we measured behaviour under controlled conditions, the collapse was gone and the real benefit was faster, more reliable learning. The separate critic, which we had expected to matter, contributed little. The main lessons: change one thing at a time, and measure behaviour as well as win rate. A pleasant surprise was that the agent clearly beat both hand-written bots, including one it never saw. \textit{[Optional: a sentence from each member.]}

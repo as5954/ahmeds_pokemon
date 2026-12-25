@@ -1,0 +1,29 @@
+{
+  "started": "2026-12-18T14:46:50.802299+00:00",
+  "project_commit": null,
+  "eval_seed": 2027,
+  "battles": 500,
+  "untrained_battles": 100,
+  "opponents": [
+    "typebot",
+    "heuristic"
+  ],
+  "agents": [
+    "first_move",
+    "random",
+    "maxpower",
+    "typebot",
+    "heuristic"
+  ],
+  "architectures": [
+    "shared",
+    "separate",
+    "slot"
+  ],
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "max_concurrent_battles": 10
+}

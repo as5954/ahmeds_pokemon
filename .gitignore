@@ -35,3 +35,7 @@ node_modules/
 
 # Root lockfile left by standalone Showdown setup (no root package.json)
 /package-lock.json
+
+# Intermediate checkpoints: kept on disk, too large for GitHub
+runs/**/policy_[0-9]*.pt
+runs/**/training_checkpoint.pt

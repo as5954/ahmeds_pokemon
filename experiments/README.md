@@ -91,6 +91,14 @@ after resuming; simulator state is not checkpointed.
 Checkpoints created before exact wait-step accounting lack an exact cumulative
 decision count. They can be resumed with a time budget, but a decision-budget
 run requires a fresh checkpoint.
+Every evaluation is also collected into `results.csv`. Each seed folder has
+its own copy, and the run folder has a combined one with a `seed` column. There
+is one row per checkpoint, opponent and mode, with wins, battles, win rate,
+Wilson interval and training time; the final evaluation's rows have
+`stage=final`. The runner rebuilds these files from the `evaluation_*.json`
+files after every evaluation. For runs made before this, or copied back from
+elsewhere, rebuild them with
+`python experiments/rebuild_results.py runs/experiments/<run>`.
 Each seed also writes `training_metrics.csv` at checkpoint boundaries, even
 when the timed runner skips evaluation. PPO metrics summarize updates since
 the previous row; decision rates distinguish cumulative run throughput from

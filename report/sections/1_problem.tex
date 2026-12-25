@@ -1,0 +1,18 @@
+\section{Problem Definition}
+\label{sec:problem}
+
+We study restricted 3v3 singles in Pok\'emon Showdown~\citep{showdown}, accessed through \texttt{poke-env}~\citep{sahovic2025pokeenv}. Before each battle, both players draw three Pok\'emon without replacement from a fixed pool of twelve Generation~9 species, each with a fixed item, ability and four moves (Appendix~\ref{app:domain}). Our agent controls one side. Each turn both sides choose simultaneously: use one of the active Pok\'emon's moves, or switch to a healthy team member. A battle ends when one side has no Pok\'emon left (capped at 120 turns, which no evaluation battle reached).
+
+\textbf{States.} The true state contains the hit points (HP), stats, boosts, status and volatile effects of all six Pok\'emon, plus field and side conditions. The agent observes only part of it: the opponent's unrevealed Pok\'emon and exact stats stay hidden, so the problem is a partially observable Markov game~\citep{sutton2018rl}. We encode the agent's view as 3{,}267 features: 2{,}823 describe the field and every visible Pok\'emon, and 444 describe each available action (Section~\ref{sec:features}).
+
+\textbf{Actions.} \texttt{poke-env} exposes 26 action indices: switches 0--5, moves 6--9 and 16 gimmick variants. In this format at most two switches and four moves are ever legal; we mask the rest. After a faint, the next decision is a forced switch.
+
+\textbf{Transitions} are resolved by the simulator after both sides commit. Turn order depends on priority and speed. Outcomes are stochastic: damage is scaled by a random factor in $[0.85,1]$, moves can miss, critical hits and secondary effects (burn, paralysis, flinch) occur with fixed probabilities. Transitions also depend on the opponent's policy, which is part of the environment from the learner's view.
+
+\textbf{Reward.} We use the \texttt{win} reward,
+$r_t = 0.1\,\Delta(\text{HP}_{\text{ours}}-\text{HP}_{\text{theirs}}) + 0.1\,\Delta(\text{faints}_{\text{theirs}}-\text{faints}_{\text{ours}}) \pm 1\,[\text{win/loss}]$,
+with HP as fractions. Winning dominates the return, which stays within about $[-2,2]$. The small shaping terms densify the signal without outweighing the result. Our original \texttt{legacy} weights (1, 1, 5) paid up to $\pm12$ for damage, against $\pm5$ for winning, so the agent was rewarded mostly for each turn's damage race~\citep{ng1999shaping}.
+
+\textbf{Why not tabular RL?} The pool gives $12\cdot11\cdot10=1{,}320$ ordered teams per side, so $1.7\times10^6$ team pairings. Within one pairing, the HP values of six Pok\'emon alone (300--400 HP each) give $10^{14}$--$10^{15}$ combinations, before statuses, boosts and field effects. A table could visit only a vanishing fraction of these states and cannot generalise between them, and partial observability maps different hidden states to the same observation. The task needs function approximation that generalises across HP values, teams and move sets.
+
+\textbf{Why it is hard.} Battles are short (about 9--10 turns and 12 decisions), and a single critical hit or speed tie can decide one, so the win/loss signal is very noisy. The meaning of an action index changes with the active Pok\'emon: move slot~0 is Earthquake for Garchomp but Moonblast for Primarina. A policy must learn what a \emph{move} is worth, not what an \emph{index} is worth. Switching out of a bad matchup costs a turn and pays off only later. Finally, there is no single correct opponent to train against.

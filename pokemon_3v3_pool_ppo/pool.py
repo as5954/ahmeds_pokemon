@@ -146,8 +146,40 @@ def sample_team(rng: random.Random | None = None, *, names=None) -> tuple[str, s
     return names
 
 
-def pack_team(names: tuple[str,str,str]) -> str:
-    return "\n\n".join(SETS[s] for s in names)
+def reorder_moves(text: str, order) -> str:
+    """Return a set with its move lines reordered: new slot k holds old move order[k]."""
+    lines = text.splitlines()
+    slots = [i for i, line in enumerate(lines) if line.startswith("- ")]
+    order = tuple(order)
+    if sorted(order) != list(range(len(slots))):
+        raise ValueError(f"Move order must be a permutation of 0..{len(slots) - 1}; got {order}")
+    moves = [lines[i] for i in slots]
+    for slot, line_index in enumerate(slots):
+        lines[line_index] = moves[order[slot]]
+    return "\n".join(lines)
+
+
+def derangement(rng: random.Random, n: int = 4) -> tuple[int, ...]:
+    """A uniformly random permutation of 0..n-1 in which no element keeps its place."""
+    while True:
+        order = list(range(n))
+        rng.shuffle(order)
+        if all(order[i] != i for i in range(n)):
+            return tuple(order)
+
+
+def shuffled_move_orders(rng: random.Random, names) -> dict[str, tuple[int, ...]]:
+    """One derangement per Pokemon: every move ends up in a different slot."""
+    return {name: derangement(rng) for name in names}
+
+
+def pack_team(names: tuple[str,str,str], move_orders=None) -> str:
+    """Showdown team text. move_orders maps species -> new move order (default: as in SETS)."""
+    move_orders = move_orders or {}
+    return "\n\n".join(
+        reorder_moves(SETS[s], move_orders[s]) if s in move_orders else SETS[s]
+        for s in names
+    )
 
 
 def static_checks():

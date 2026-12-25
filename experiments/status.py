@@ -1,6 +1,10 @@
 """Show what each seed of the latest (or given) run_scale runs is doing now.
 
+<<<<<<< HEAD
     python3 experiments/status.py                      # latest shared_* and slot_* runs
+=======
+    python3 experiments/status.py                      # latest run of each condition
+>>>>>>> Full_logs-with-new-arch
     python3 experiments/status.py runs/experiments/X   # specific run folders
 
 Needs only the standard library, so it runs with the system python3 and
@@ -19,11 +23,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / "runs" / "experiments"
+<<<<<<< HEAD
 DEFAULT_PREFIXES = ("shared", "slot")
 
 
 def latest_run(prefix: str) -> Path | None:
     candidates = [p for p in RUNS.glob(f"{prefix}_*") if p.is_dir()]
+=======
+DEFAULT_PREFIXES = ("v1", "shared", "separate", "slot", "slot_typebot")
+
+
+def latest_run(prefix: str) -> Path | None:
+    # Exact <prefix>_<date>_<time> names, so "slot" never matches slot_typebot_*.
+    pattern = re.compile(rf"^{re.escape(prefix)}_\d{{8}}_\d{{6}}$")
+    candidates = [p for p in RUNS.iterdir() if p.is_dir() and pattern.match(p.name)] \
+        if RUNS.is_dir() else []
+>>>>>>> Full_logs-with-new-arch
     return max(candidates, key=lambda p: p.stat().st_mtime, default=None)
 
 

@@ -1,0 +1,144 @@
+{
+  "weights": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/slot_typebot_20261218_144651/seed_43/policy_00550000.pt",
+  "seed": 2027,
+  "opponent_rng_seed": 11400714819323198462,
+  "seeds": {
+    "team_selection": 2027,
+    "sampled_action_base": 2027,
+    "python_opponent_rng": 11400714819323198462,
+    "showdown_rng_controlled": false
+  },
+  "opponents": [
+    "typebot",
+    "heuristic"
+  ],
+  "max_concurrent_battles": 4,
+  "results": {
+    "typebot": [
+      {
+        "mode": "greedy",
+        "battles": 100,
+        "wins": 60,
+        "ties": 0,
+        "win_rate": 0.6,
+        "wilson_95": [
+          0.5020025867910618,
+          0.6905987135675411
+        ],
+        "decisions_per_battle": 11.37,
+        "wait_steps": 170,
+        "cap_forfeits": 0,
+        "status_setup_move_counts": {
+          "calmmind": 4,
+          "spore": 24,
+          "swordsdance": 2,
+          "synthesis": 35,
+          "willowisp": 14
+        },
+        "concurrent_battles": 4,
+        "elapsed_seconds": 51.19
+      },
+      {
+        "mode": "sampled",
+        "battles": 100,
+        "wins": 63,
+        "ties": 0,
+        "win_rate": 0.63,
+        "wilson_95": [
+          0.5322052958094291,
+          0.7181763946567546
+        ],
+        "decisions_per_battle": 11.76,
+        "wait_steps": 167,
+        "cap_forfeits": 0,
+        "status_setup_move_counts": {
+          "calmmind": 6,
+          "protect": 17,
+          "roost": 1,
+          "slackoff": 1,
+          "spore": 26,
+          "swordsdance": 8,
+          "synthesis": 36,
+          "thunderwave": 1,
+          "willowisp": 9
+        },
+        "concurrent_battles": 4,
+        "elapsed_seconds": 54.65
+      }
+    ],
+    "heuristic": [
+      {
+        "mode": "greedy",
+        "battles": 100,
+        "wins": 62,
+        "ties": 0,
+        "win_rate": 0.62,
+        "wilson_95": [
+          0.5220975529551107,
+          0.7090240074752127
+        ],
+        "decisions_per_battle": 11.41,
+        "wait_steps": 179,
+        "cap_forfeits": 0,
+        "status_setup_move_counts": {
+          "calmmind": 3,
+          "protect": 16,
+          "spore": 52,
+          "swordsdance": 2,
+          "synthesis": 48,
+          "willowisp": 3
+        },
+        "concurrent_battles": 4,
+        "elapsed_seconds": 52.03
+      },
+      {
+        "mode": "sampled",
+        "battles": 100,
+        "wins": 60,
+        "ties": 0,
+        "win_rate": 0.6,
+        "wilson_95": [
+          0.5020025867910618,
+          0.6905987135675411
+        ],
+        "decisions_per_battle": 11.56,
+        "wait_steps": 179,
+        "cap_forfeits": 0,
+        "status_setup_move_counts": {
+          "calmmind": 5,
+          "protect": 9,
+          "roost": 1,
+          "spore": 33,
+          "swordsdance": 7,
+          "synthesis": 41,
+          "willowisp": 8
+        },
+        "concurrent_battles": 4,
+        "elapsed_seconds": 52.33
+      }
+    ]
+  },
+  "battle_records": {
+    "schema_version": 1,
+    "path": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/slot_typebot_20261218_144651/seed_43/evaluation_000550000decisions.battles.jsonl",
+    "records": 400,
+    "team_pair_id_format": "<seed>:<zero-padded-pair-index>"
+  },
+  "provenance": {
+    "project_commit": null,
+    "project_working_tree_dirty": null,
+    "showdown_commit": null,
+    "evaluation_fingerprint": "681cb0c4da52d48a458a701c2c948030cde9bfe2de3ae23126cc006cb594c5a7",
+    "poke_env": "0.16.1"
+  },
+  "first_move_baselines": {
+    "cache": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/slot_typebot_20261218_144651/agent_mode_baselines.json",
+    "computed": [],
+    "reused": []
+  },
+  "scripted_agent_baselines": {
+    "computed": [],
+    "reused": []
+  },
+  "note": "Team selection is seeded and matched across modes. Python opponent randomness is reseeded identically for each mode; concurrent battle scheduling can affect its draw order. Showdown battle randomness is not guaranteed to be controlled by this seed."
+}
