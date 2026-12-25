@@ -141,11 +141,16 @@ def analyse(folder: Path, seeds: list[int]) -> dict:
     for name in AGENTS:
         result["behaviour"][name] = behaviour(
             [r for s in AGENT_SEEDS for r in agents[name][s]])
+    # The Tera count lives in the evaluating process, so a seed that reused any
+    # feature-greedy matchup from the cache has an incomplete count: leave it out.
+    counted = [s for s in seeds if not any(
+        key.endswith(VARIANTS) for key in reports[s]["scripted_agent_baselines"]["reused"])]
+    result["tera_seeds"] = counted
     result["tera_legal_turns"] = {
-        m: sum(reports[s]["feature_greedy_tera_legal_turns"].get(m, 0) for s in seeds)
+        m: sum(reports[s]["feature_greedy_tera_legal_turns"].get(m, 0) for s in counted)
         for m in VARIANTS}
     result["decisions"] = {
-        m: sum(r["decisions"] for s in seeds for r in bot[s] if r["mode"] == m)
+        m: sum(r["decisions"] for s in counted for r in bot[s] if r["mode"] == m)
         for m in VARIANTS}
     result["cap_forfeits"] = sum(r["cap_forfeit"] for s in seeds for r in bot[s])
     return result
@@ -184,7 +189,7 @@ def render(result: dict) -> str:
     for name, b in result["behaviour"].items():
         lines.append(f"| {name} | {b['slot0']:.0%} | {b['voluntary_switches']:.1%} | "
                      f"{b['leaves_bad_matchup']:.0%} | {b['status']:.1%} | {b['turns']:.1f} |")
-    lines += ["", "Tera legal (decisions): " + ", ".join(
+    lines += ["", f"Tera legal (decisions, pairing seeds {result['tera_seeds']}): " + ", ".join(
         f"{m} {n} of {result['decisions'][m]}" for m, n in result["tera_legal_turns"].items()),
         f"Turn-cap forfeits: {result['cap_forfeits']}"]
     return "\n".join(lines)
