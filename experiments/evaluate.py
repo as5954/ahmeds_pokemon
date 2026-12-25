@@ -34,6 +34,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(PACKAGE))
 
 from features import bad_matchup, seed_all  # noqa: E402
+import feature_greedy  # noqa: E402
+from feature_greedy import FG_MODES, feature_greedy_action  # noqa: E402
 from opponents import TypeAwarePlayer, typebot_order  # noqa: E402
 from pool import sample_team, shuffled_move_orders  # noqa: E402
 from ppo import PolicyModel, as_tensors, load_policy  # noqa: E402
@@ -45,7 +47,7 @@ from experiments.metrics import wilson_interval  # noqa: E402
 
 POLICY_MODES = ("greedy", "sampled")
 SCRIPTED_MODES = ("typebot", "heuristic", "random", "maxpower")
-STATIC_MODES = ("first_move", *SCRIPTED_MODES)
+STATIC_MODES = ("first_move", *SCRIPTED_MODES, *FG_MODES)
 MODES = (*POLICY_MODES, *STATIC_MODES)
 OPPONENTS = ("random", "maxpower", "typebot", "heuristic")
 
@@ -69,6 +71,7 @@ def _evaluation_fingerprint() -> str:
         Path(__file__),
         PACKAGE / "pool.py",
         PACKAGE / "features.py",
+        PACKAGE / "feature_greedy.py",
         PACKAGE / "opponents.py",
         PACKAGE / "ppo.py",
         PACKAGE / "prototype_3v3.py",
@@ -133,6 +136,11 @@ def _select_action(
         if legal_attacks.size:
             return int(legal_attacks[0] + 6)
         return int(legal_actions[0])
+
+    if mode in FG_MODES:
+        if legal_actions.size == 1:
+            return int(legal_actions[0])
+        return feature_greedy_action(observation, mode)
 
     if mode in SCRIPTED_MODES:
         if battle is None or scripted_player is None:
@@ -648,6 +656,9 @@ def main() -> None:
         battle_records_path,
         args.shuffle_moves_seed,
     )
+    # Decisions on which the bot could have Terastallized (it never does), over
+    # all opponents. Results reused from the baseline cache are not counted.
+    report["feature_greedy_tera_legal_turns"] = dict(feature_greedy.TERA_LEGAL_TURNS)
     rendered = json.dumps(report, indent=2)
     print(rendered)
     if args.output_json:
