@@ -1338,7 +1338,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--architecture",
-        choices=("slot", "separate", "shared"),
+        choices=("slot", "separate", "shared", "untied", "deepflat"),
         default="slot",
         help="'shared' reproduces the original network (needed to resume older runs).",
     )

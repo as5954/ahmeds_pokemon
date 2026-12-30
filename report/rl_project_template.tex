@@ -1,0 +1,67 @@
+\documentclass[letterpaper]{article}
+% Numbered citations, as offered in the formatting guide.
+\PassOptionsToPackage{numbers,compress}{natbib}
+\usepackage[final]{rl_project}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{graphicx}
+\input{commands}
+
+% Give your project report an appropriate title.
+\title{Score the Action, Not the Slot:\\Action-Scoring PPO for 3v3 Pok\'emon Battles}
+
+% Replace the example names and email addresses with those of all group members.
+% Authors sharing an affiliation can be listed together, as below.
+\author{
+  Samudhyan~Kahol \qquad Josh~Kaitharam~Thomas \qquad Joseph~Goodyear \\
+  \textbf{Divye~Patel \qquad Szymon~Fladro \qquad Ahmed~Saleh} \\
+  Department of Computer Science \\
+  University of Bath \\
+  Bath, BA2 7AY \\
+  \texttt{\{sk3250|\todo{Josh}|\todo{Joseph}|\todo{Divye}|spf35|\todo{Ahmed}\}@bath.ac.uk}
+}
+
+\begin{document}
+
+\maketitle
+
+\input{sections/1_problem}
+
+\input{sections/2_background}
+
+\input{sections/3_method}
+
+\input{sections/4_results}
+
+\input{sections/5_discussion}
+
+\input{sections/6_future}
+
+\input{sections/7_personal}
+
+\label{end:body}
+\input{sections/8_genai}
+% State whether your group used GenAI tools and, if so, how and to what extent.
+
+\section*{References}
+\small
+\renewcommand{\bibsection}{}  % the heading above is the template's; stops natbib printing a second one
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\normalsize
+\clearpage
+
+% Appendices
+\appendix
+
+\input{sections/appendix}
+
+\end{document}

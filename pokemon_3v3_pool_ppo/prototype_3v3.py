@@ -27,6 +27,7 @@ from gymnasium.spaces import Box
 from poke_env.battle import AbstractBattle
 from poke_env.environment import SinglesEnv, SingleAgentWrapper
 from poke_env.player import RandomPlayer, MaxBasePowerPlayer, SimpleHeuristicsPlayer
+from poke_env.player.battle_order import ForfeitBattleOrder, _EmptyBattleOrder
 from poke_env.ps_client import AccountConfiguration
 from poke_env.ps_client.server_configuration import ServerConfiguration
 
@@ -64,6 +65,8 @@ class RichThreeVsThreeEnv(SinglesEnv):
         }
 
     def embed_battle(self, battle: AbstractBattle) -> np.ndarray:
+        if battle is self.battle2:  # the opponent never reads this vector
+            return np.zeros(N_FEATURES,dtype=np.float32)
         return battle_features(battle)
 
     def calc_reward(self, battle: AbstractBattle) -> float:
@@ -135,6 +138,28 @@ def reset_teams(env, rng=None, ours=None, theirs=None, our_move_orders=None):
     return obs, info, ours, theirs
 
 
+def _forfeit(inner):
+    """Our side forfeits; the opponent sends nothing (the sequence poke-env's reset uses).
+
+    Letting the opponent also answer sends a move into a finished battle. The late
+    error and "battle finished" messages then corrupt the next battle, which happens
+    when two learned policies stall each other to the turn cap.
+    """
+    inner.agent1_to_move=False
+    inner.agent1.order_queue.put(ForfeitBattleOrder())
+    if inner.agent2_to_move:
+        inner.agent2_to_move=False
+        inner.agent2.order_queue.put(_EmptyBattleOrder())
+    inner.agent1.battle_queue.get(timeout=20)
+    inner.agent2.battle_queue.get(timeout=20)
+    battle=inner.battle1
+    if not battle.finished:
+        raise RuntimeError('Forfeit at the turn cap failed: battle still live. Do not reset.')
+    obs={'observation':inner.embed_battle(battle),
+         'action_mask':np.array(inner.get_action_mask(battle),dtype=np.int8)}
+    return obs,float(inner.calc_reward(battle))
+
+
 def step_safely(env, action):
     """If >120 turns, use a REAL Showdown forfeit to end the battle.
 
@@ -144,11 +169,9 @@ def step_safely(env, action):
     obs,reward,terminated,truncated,info=env.step(np.int64(action))
     done=bool(terminated or truncated)
     forced_forfeit=0
-    if not done and env.env.battle1.turn >= MAX_TURNS:
-        obs2,r2,t2,tc2,info2=env.step(np.int64(-1))
-        if not (t2 or tc2):
-            raise RuntimeError('Forfeit at the turn cap failed: battle still live. Do not reset.')
-        obs, reward, done, info=obs2, float(reward)+float(r2), True, info2
+    if not done and env.env.battle1.turn >= MAX_TURNS and env.env.agent1_to_move:
+        obs2,r2=_forfeit(env.env)
+        obs, reward, done=obs2, float(reward)+r2, True
         forced_forfeit=1
     return obs,float(reward),done,forced_forfeit
 
@@ -461,6 +484,9 @@ def train(args):
     out=Path(args.output)
     out.mkdir(parents=True,exist_ok=True)
     model=build_model(args.architecture,legacy_features=args.legacy_features)
+    if args.init_weights and not args.resume:
+        # Fine-tuning: saved weights, fresh optimiser, step count from zero.
+        model.load_state_dict(torch.load(args.init_weights,map_location='cpu',weights_only=True))
     optimizer=torch.optim.Adam(model.parameters(),lr=args.lr)
     steps=battles=environment_steps=0
     saved_training_seconds=0.0
@@ -513,6 +539,8 @@ def train(args):
         random.setstate(ckpt['py_random'])
         np.random.set_state(ckpt['numpy_random'])
         torch.set_rng_state(ckpt['torch_random'])
+    if args.frozen_opponent and not mixer.snapshots:
+        mixer.add_snapshot(load_policy(args.frozen_opponent),0)
     results=out/'results.csv'
     fields=['steps','train_battles','train_decisions_per_second',
             'vs_random','vs_maxpower','vs_typebot',
@@ -815,6 +843,11 @@ def main():
     train_parser.add_argument('--legacy-features',action='store_true',
                               help=f'Use only the original {LEGACY_N_FEATURES} features (no damage estimates).')
     train_parser.add_argument('--max-grad-norm',type=float,default=.5)
+    train_parser.add_argument('--frozen-opponent',default=None,
+                              help='Policy weights used as the only frozen opponent (needs --opponent historical '
+                                   'and --skip-evaluation). Trains an exploiter of that policy.')
+    train_parser.add_argument('--init-weights',default=None,
+                              help='Start from these policy weights with a fresh optimiser (fine-tuning).')
     evaluation=sub.add_parser('evaluate',help='Evaluate weights against never-trained fixed baselines')
     evaluation.add_argument('--weights',required=True)
     evaluation.add_argument('--opponent',choices=['random','maxpower','typebot','heuristic'],default='typebot')
@@ -843,6 +876,8 @@ def main():
             parser.error('timed training requires --checkpoint-interval-seconds')
         if args.eval_battles<=0 and not args.skip_evaluation:
             parser.error('eval-battles must be positive unless evaluation is skipped')
+        if args.frozen_opponent and not (args.opponent=='historical' and args.skip_evaluation):
+            parser.error('--frozen-opponent needs --opponent historical and --skip-evaluation')
         if not 0 <= args.historical_prob <=1:
             parser.error('--historical-prob must be 0 to 1')
         seed_all(args.seed)

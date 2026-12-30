@@ -43,6 +43,10 @@ TEX = {"shared": r"\Flat", "separate": r"\FlatCritic", "slot": r"\Scorer",
        "slot_typebot": r"\ScorerTB"}
 MACRO = {"shared": "Flat", "separate": "FlatCritic", "slot": "Scorer",
          "slot_typebot": "ScorerTB"}
+# Second member of each colour pair is dashed / hatched, so figures survive greyscale.
+STYLE = {"shared": "-", "separate": (0, (4, 1.3)), "slot": "-", "slot_typebot": (0, (1.6, 1.0))}
+ra.COLOURS["slot_typebot"] = "#7a3b00"  # dark, so the two scorers differ in greyscale
+HATCH = {"shared": "", "separate": "////", "slot": "", "slot_typebot": "////"}
 OPP_MACRO = {"typebot": "TB", "heuristic": "H"}
 COMPARISONS = (
     ("slot", "shared", "RQ1", "Scorer $-$ Flat"),
@@ -112,24 +116,26 @@ def contrast_bootstrap(drop_a: np.ndarray, drop_b: np.ndarray, rng) -> tuple[flo
 def move_order_matrices(name: str, condition, folder: Path, opponent: str):
     """Original and shuffled [seed, pairing] greedy wins, on pairings found in both.
 
-    Returns None if any finished seed has no move-order result yet.
+    Uses the finished seeds that have a move-order result and returns their
+    numbers as well; returns None if there are none.
     """
-    original, shuffled = [], []
+    original, shuffled, used = [], [], []
     for run in condition.finished:
         path = folder / f"{name}_seed{run.seed}.battles.jsonl"
         if not path.is_file():
-            return None
+            continue
+        used.append(run.seed)
         records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
                    if line.strip()]
         shuffled.append({r["team_pair_index"]: ra.won(r) for r in records
                          if r["opponent"] == opponent and r["mode"] == "greedy"})
         original.append({r["team_pair_index"]: ra.won(r) for r in run.final_records
                          if r["opponent"] == opponent and r["mode"] == "greedy"})
-    common = sorted(set.intersection(*(set(r) for r in original + shuffled)))
-    if not common:
+    if not used:
         return None
+    common = sorted(set.intersection(*(set(r) for r in original + shuffled)))
     to_array = lambda rows: np.array([[r[i] for i in common] for r in rows])
-    return to_array(original), to_array(shuffled)
+    return to_array(original), to_array(shuffled), used
 
 
 def pairing_bootstrap(a: np.ndarray, b: np.ndarray, rng) -> tuple[float, float]:
@@ -170,7 +176,8 @@ def p100(x: float, digits: int = 1) -> str:
 
 def signed(x: float, digits: int = 1) -> str:
     text = f"{100 * x:+.{digits}f}"
-    return text[1:] if float(text) == 0 else text
+    text = text[1:] if float(text) == 0 else text
+    return text.replace("-", "$-$")  # a real minus sign in LaTeX
 
 
 def k_range(values: list[int | None]) -> str:
@@ -210,7 +217,7 @@ def setup_plt():
     import matplotlib.pyplot as plt
     plt.rcParams.update({
         "font.family": "DejaVu Sans", "font.size": 8, "axes.titlesize": 8.5,
-        "axes.labelsize": 8, "legend.fontsize": 7.5, "xtick.labelsize": 7.5,
+        "axes.labelsize": 8.5, "legend.fontsize": 8, "xtick.labelsize": 8,
         "ytick.labelsize": 7.5, "axes.edgecolor": ra.TEXT_2, "axes.labelcolor": ra.TEXT,
         "xtick.color": ra.TEXT_2, "ytick.color": ra.TEXT_2, "axes.spines.top": False,
         "axes.spines.right": False, "axes.grid": True, "grid.color": ra.GRID,
@@ -226,22 +233,20 @@ def save(fig, folder: Path, name: str) -> None:
 
 
 def fig_architecture(plt, folder: Path) -> None:
-    """Schematic of the flat head and the action scorer."""
-    from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
+    """Schematic of the flat head and the action scorer. All text is at least 8 pt."""
+    from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 
-    fig, axes = plt.subplots(1, 2, figsize=(5.5, 1.7),
-                             gridspec_kw={"width_ratios": [1, 1.25]})
-    limits = [(10, 5), (12.5, 5)]
-    for ax, (w, h) in zip(axes, limits):
+    fig, axes = plt.subplots(1, 2, figsize=(5.5, 1.85), gridspec_kw={"width_ratios": [1, 1.3]})
+    for ax, w in zip(axes, (10, 13)):
         ax.set_xlim(0, w)
-        ax.set_ylim(0, h)
+        ax.set_ylim(0, 5)
         ax.axis("off")
 
-    def box(ax, x, y, w, h, text, colour, fontsize=6.6):
-        ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.03,rounding_size=0.2",
+    def box(ax, x, y, w, h, text, colour):
+        ax.add_patch(FancyBboxPatch((x + 0.1, y), w - 0.2, h, boxstyle="round,pad=0.03,rounding_size=0.2",
                                     linewidth=0.8, edgecolor=ra.TEXT_2, facecolor=colour))
-        ax.text(x + w / 2, y + h / 2, text, ha="center", va="center", fontsize=fontsize,
-                color=ra.TEXT, linespacing=1.15)
+        ax.text(x + w / 2, y + h / 2, text, ha="center", va="center", fontsize=8,
+                color=ra.TEXT, linespacing=1.1)
 
     def arrow(ax, x0, y0, x1, y1):
         ax.add_patch(FancyArrowPatch((x0, y0), (x1, y1), arrowstyle="-|>", mutation_scale=7,
@@ -249,32 +254,48 @@ def fig_architecture(plt, folder: Path) -> None:
 
     obs, mlp, scorer, out = "#eef2f7", "#dbe8fb", "#fde3d4", "#f3f3f3"
     ax = axes[0]
-    ax.set_title("(a) flat head: Flat, Flat+Critic", fontsize=7.5, pad=1)
-    box(ax, 0.1, 2.0, 2.6, 1.8, "observation\n3,267\nfeatures", obs)
-    box(ax, 3.5, 2.0, 2.4, 1.8, "MLP\n256–256", mlp)
-    box(ax, 6.7, 2.0, 3.2, 1.8, "26 logits,\none per\naction index", out)
-    arrow(ax, 2.75, 2.9, 3.45, 2.9)
-    arrow(ax, 5.95, 2.9, 6.65, 2.9)
-    ax.text(5.0, 0.8, "logit $i$ belongs to slot $i$, whatever\nmove or Pokémon is in it",
-            ha="center", va="center", fontsize=6.4, color=ra.TEXT_2)
+    ax.set_title("(a) flat head", fontsize=8.5, pad=1)
+    box(ax, 0.0, 2.1, 2.7, 1.6, "all 3,267\nfeatures", obs)
+    box(ax, 3.4, 2.1, 2.5, 1.6, "256–256\nnetwork", mlp)
+    box(ax, 6.6, 2.1, 3.3, 1.6, "one logit\nper index", out)
+    arrow(ax, 2.7, 2.9, 3.45, 2.9)
+    arrow(ax, 5.9, 2.9, 6.65, 2.9)
+    ax.text(5.0, 0.8, "logit $i$ belongs to slot $i$,\nwhatever move is in it",
+            ha="center", va="center", fontsize=8, color=ra.TEXT_2)
 
     ax = axes[1]
-    ax.set_title("(b) action scorer: Scorer", fontsize=7.5, pad=1)
-    box(ax, 0.1, 3.0, 3.0, 1.6, "observation", obs)
-    box(ax, 4.0, 3.0, 2.8, 1.6, "context MLP\n→ $c$", mlp)
-    box(ax, 0.1, 0.3, 3.0, 2.3, "features of\naction $j$ (damage,\nKO, speed,\ntype …)", obs,
-        fontsize=6.0)
-    box(ax, 7.4, 1.7, 2.6, 1.8, "shared scorer\n$f([c, a_j])$", scorer)
-    box(ax, 10.6, 1.7, 1.8, 1.8, "one logit\nper\naction", out)
-    arrow(ax, 3.15, 3.8, 3.95, 3.8)
-    arrow(ax, 6.85, 3.6, 7.4, 3.1)
-    arrow(ax, 3.15, 1.45, 7.4, 2.2)
-    arrow(ax, 10.05, 2.6, 10.55, 2.6)
-    ax.text(7.9, 0.55, "same weights for all 4 moves;\na second scorer for switches",
-            ha="center", va="center", fontsize=6.4, color=ra.TEXT_2)
-    fig.tight_layout(pad=0.15, w_pad=0.6)
+    ax.set_title("(b) action scorer", fontsize=8.5, pad=1)
+    box(ax, 0.0, 3.2, 3.3, 1.5, "all 3,267\nfeatures", obs)
+    box(ax, 4.1, 3.2, 3.0, 1.5, "context\nnetwork", mlp)
+    box(ax, 0.0, 0.5, 3.3, 1.5, "action $j$\'s\nfeatures $a_j$", obs)
+    box(ax, 7.6, 1.75, 2.8, 1.7, "scorer\n$f([c,a_j])$", scorer)
+    box(ax, 10.9, 1.75, 2.1, 1.7, "logit\nof $j$", out)
+    arrow(ax, 3.3, 3.95, 4.15, 3.95)
+    arrow(ax, 7.05, 3.7, 7.7, 3.2)
+    ax.text(7.6, 3.75, "$c$", ha="center", va="bottom", fontsize=8, color=ra.TEXT)
+    arrow(ax, 3.3, 1.25, 7.65, 2.2)
+    arrow(ax, 10.35, 2.6, 10.95, 2.6)
+    ax.text(8.9, 0.65, "same scorer for every move,\na second one for switches",
+            ha="center", va="center", fontsize=8, color=ra.TEXT_2)
+    fig.tight_layout(pad=0.1, w_pad=0.4)
     save(fig, folder, "fig_architecture")
     plt.close(fig)
+
+
+def available_curve(runs, opponent, untrained):
+    """Decisions, mean, min and max over the seeds that have each checkpoint.
+
+    Untrained networks (decision 0) were evaluated for seeds 42-44 only, and one
+    Scorer checkpoint has no evaluation, so seeds can differ between points.
+    """
+    by_step = defaultdict(list)
+    for run in runs:
+        for d, w, n in run.curve.get((opponent, "greedy"), []):
+            by_step[d].append(ra.rate(w, n))
+        if untrained and run.seed in untrained:
+            by_step[0].append(ra.rate(*untrained[run.seed][(opponent, "greedy")]))
+    x = np.array(sorted(by_step))
+    return x, *(np.array([f(by_step[d]) for d in x]) for f in (np.mean, np.min, np.max))
 
 
 def fig_learning_curves(plt, folder: Path, conditions, baselines, numbers_out: dict) -> None:
@@ -283,33 +304,35 @@ def fig_learning_curves(plt, folder: Path, conditions, baselines, numbers_out: d
         for name in ORDER:
             runs = conditions[name].finished
             untrained = baselines.untrained.get("slot" if name == "slot_typebot" else name)
-            x, y = ra.mean_curve(runs, opponent, untrained)
-            ax.fill_between(x / 1000, 100 * y.min(axis=0), 100 * y.max(axis=0),
+            x, mean, low, high = available_curve(runs, opponent, untrained)
+            ax.fill_between(x / 1000, 100 * low, 100 * high,
                             color=ra.COLOURS[name], alpha=0.16, linewidth=0)
-            ax.plot(x / 1000, 100 * y.mean(axis=0), color=ra.COLOURS[name],
+            ax.plot(x / 1000, 100 * mean, color=ra.COLOURS[name], linestyle=STYLE[name],
                     marker=ra.MARKERS[name], markevery=8, markersize=3.6,
                     linewidth=1.3, label=SHORT[name])
-        refs = [("random", "random", "random"), ("first_move", "first_move", "first move")]
-        for agent, mode, label in refs:
-            counts = baselines.scripted[agent].get((opponent, mode))
-            value = 100 * ra.rate(*counts)
+        # Reference lines on the same first 100 pairings as the checkpoint evaluations.
+        def first_100(records, mode):
+            return 100 * np.mean([ra.won(r) for r in records if r["opponent"] == opponent
+                                  and r["mode"] == mode and r["team_pair_index"] < 100])
+        for agent, label in (("random", "random"), ("first_move", "first move")):
+            value = first_100(baselines.scripted_records[agent], agent)
             ax.axhline(value, color=ra.TEXT_2, linewidth=0.8, linestyle=(0, (4, 3)))
-            ax.text(1000, value + 1.3, label, ha="right", va="bottom", fontsize=6.6,
-                    color=ra.TEXT_2)
-        best_bot = max(ra.rate(*baselines.scripted[b][(opponent, b)]) for b in ("typebot", "heuristic"))
-        ax.axhline(100 * best_bot, color=ra.TEXT, linewidth=0.9, linestyle=(0, (1, 1.5)),
-                   label="best rule-based bot")
+            ax.text(1000, value + 1.3, label, ha="right", va="bottom", fontsize=7, color=ra.TEXT_2)
+        control = ra.read_jsonl(ROOT / "runs/experiments/feature_greedy/eval_seed2027.battles.jsonl")
+        ax.axhline(first_100(control, "fg_attack"), color=ra.TEXT, linewidth=1.0,
+                   linestyle=(0, (1, 1.5)), label="feature-greedy rule")
         title = {"typebot": "vs typebot (training opponent)",
                  "heuristic": "vs heuristic bot (never seen in training)"}[opponent]
         ax.set_title(title)
-        ax.set_xlim(0, 1010)
+        ax.set_xlim(-8, 1010)
         ax.set_ylim(0, 75)
+        ax.set_xticks([0, 250, 500, 750, 1000])
         ax.set_xlabel("training decisions (thousands)")
     axes[0].set_ylabel("greedy win rate (%)")
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="lower center", ncol=5, frameon=False,
-               bbox_to_anchor=(0.5, -0.02), columnspacing=1.2, handlelength=1.8)
-    fig.tight_layout(pad=0.2, rect=(0, 0.07, 1, 1))
+               bbox_to_anchor=(0.5, -0.02), columnspacing=1.2, handlelength=2.4)
+    fig.tight_layout(pad=0.2, w_pad=1.4, rect=(0, 0.07, 1, 1))
     save(fig, folder, "fig_learning_curves")
     plt.close(fig)
 
@@ -337,23 +360,25 @@ def fig_comparisons(plt, folder: Path, stats: dict) -> None:
     ax.set_yticklabels([f"{c[2]}: {lab}" for c, lab in zip(COMPARISONS, labels)])
     ax.invert_yaxis()
     ax.set_xlabel("difference in final win rate (points)")
-    ax.set_title("(a) A − B, 95% CI over seeds and teams")
-    ax.legend(loc="lower right", frameon=False, handlelength=1)
+    ax.set_title("(a) final win rate, A − B")
+    ax.legend(loc="lower right", frameon=False, handlelength=1, borderaxespad=0.1)
     ax.grid(axis="y", visible=False)
 
     ax = axes[1]
     for row, name in enumerate(ORDER):
-        g = stats["generalisation"][name]
-        ax.plot([100 * g["hier_low"], 100 * g["hier_high"]], [row, row], color=ra.COLOURS[name],
-                linewidth=1.4)
-        ax.plot(100 * g["gap"], row, marker=ra.MARKERS[name], color=ra.COLOURS[name],
-                markersize=4.5, linestyle="none")
+        for opponent in ra.OPPONENTS:
+            e = stats["move_order"]["conditions"][f"{name}_{opponent}"]
+            y = row + offsets[opponent]
+            ax.plot([100 * e["low"], 100 * e["high"]], [y, y], color=ra.COLOURS[name],
+                    linewidth=1.4, solid_capstyle="butt")
+            ax.plot(100 * e["change"], y, marker=markers[opponent], color=ra.COLOURS[name],
+                    markersize=4.2, linestyle="none")
     ax.axvline(0, color=ra.TEXT_2, linewidth=0.8)
     ax.set_yticks(range(len(ORDER)))
     ax.set_yticklabels([SHORT[n] for n in ORDER])
     ax.invert_yaxis()
-    ax.set_xlabel("generalisation gap (points)")
-    ax.set_title("(b) RQ3: heuristic − typebot")
+    ax.set_xlabel("change in win rate (points)")
+    ax.set_title("(b) after shuffling move order")
     ax.grid(axis="y", visible=False)
     fig.tight_layout(pad=0.2, w_pad=1.2)
     save(fig, folder, "fig_comparisons")
@@ -376,7 +401,7 @@ def fig_dynamics(plt, folder: Path, conditions) -> None:
                 vals.append(np.mean(sel) if sel else np.nan)
             per_seed.append(vals)
         y = np.nanmean(np.array(per_seed, float), axis=0)
-        axes[0].plot((edges[:-1] + window / 2) / 1000, 100 * y, color=ra.COLOURS[name],
+        axes[0].plot((edges[:-1] + window / 2) / 1000, 100 * y, color=ra.COLOURS[name], linestyle=STYLE[name],
                      marker=ra.MARKERS[name], markevery=4, markersize=3, linewidth=1.2,
                      label=SHORT[name])
         for ax, key in ((axes[1], "ppo_explained_variance"), (axes[2], "ppo_entropy")):
@@ -384,7 +409,7 @@ def fig_dynamics(plt, folder: Path, conditions) -> None:
             n = min(len(s) for s in series)
             xs = series[0][:n, 0] / 1000
             ys = np.mean([s[:n, 1] for s in series], axis=0)
-            ax.plot(xs, ys, color=ra.COLOURS[name], marker=ra.MARKERS[name], markevery=8,
+            ax.plot(xs, ys, color=ra.COLOURS[name], linestyle=STYLE[name], marker=ra.MARKERS[name], markevery=8,
                     markersize=3, linewidth=1.2)
     axes[0].set_title("(a) train win % vs typebot")
     axes[1].set_title("(b) critic expl. variance")
@@ -409,7 +434,8 @@ def fig_difficulty(plt, folder: Path, stats: dict) -> None:
         width = 0.2
         for k, name in enumerate(ORDER):
             vals = [100 * b["rates"][name] for b in bins]
-            ax.bar(x + (k - 1.5) * width, vals, width * 0.92, color=ra.COLOURS[name],
+            ax.bar(x + (k - 1.5) * width, vals, width * 0.92, color=ra.COLOURS[name], hatch=HATCH[name],
+                   edgecolor="white", linewidth=0,
                    label=SHORT[name])
         ax.set_xticks(x)
         ax.set_xticklabels([f"{b['label']}\n(n={b['n']})" for b in bins])
@@ -443,13 +469,13 @@ def fig_training_opponents(plt, folder: Path, conditions) -> None:
             if not per_seed:
                 continue
             y = np.nanmean(np.array(per_seed, float), axis=0)
-            ax.plot((edges[:-1] + window / 2) / 1000, 100 * y, color=ra.COLOURS[name],
+            ax.plot((edges[:-1] + window / 2) / 1000, 100 * y, color=ra.COLOURS[name], linestyle=STYLE[name],
                     marker=ra.MARKERS[name], markevery=4, markersize=3, linewidth=1.2,
                     label=SHORT[name])
-        ax.set_title(f"training battles vs {opponent}")
+        ax.set_title(f"vs {opponent}")
         ax.set_xlabel("decisions (thousands)")
         ax.set_ylim(0, 100)
-    axes[0].set_ylabel("win rate (%)")
+    axes[0].set_ylabel("training win rate (%)")
     handles, labels = axes[2].get_legend_handles_labels()
     fig.legend(handles, labels, loc="lower center", ncol=4, frameon=False,
                bbox_to_anchor=(0.5, -0.04))
@@ -520,7 +546,7 @@ def main() -> None:
             num[f"Sampled{tag}"] = p100(sampled.mean())
             num[f"Auc{tag}"] = p100(np.mean(auc))
             num[f"Second{tag}"] = p100(np.mean(second))
-            num[f"Slope{tag}"] = f"{100 * np.mean(slope):+.1f}"
+            num[f"Slope{tag}"] = signed(np.mean(slope))
             num[f"ToFifty{tag}"] = k_range(to50)
         stats["conditions"][name] = entry
 
@@ -546,8 +572,35 @@ def main() -> None:
             num[f"AbsDiff{tag}"] = f"{100 * abs(diff):.1f}"
             num[f"Ci{tag}"] = f"[{signed(hl)}, {signed(hh)}]"
             num[f"PairCi{tag}"] = f"[{signed(pl)}, {signed(ph)}]"
-            num[f"Perm{tag}"] = f"{perm:.2f}"
-            num[f"Welch{tag}"] = f"{pt:.3f}" if pt >= 0.001 else "<0.001"
+            num[f"Perm{tag}"] = f"{perm:.3f}"
+            num[f"Welch{tag}"] = f"{pt:.3f}" if pt >= 0.001 else r"$<$0.001"
+
+    for opponent in ra.OPPONENTS:
+        cmp_ = stats["comparisons"]
+        num[f"ScorerShare{OPP_MACRO[opponent]}"] = (
+            f"{100 * cmp_[f'RQ2b_{opponent}']['diff'] / cmp_[f'RQ1_{opponent}']['diff']:.0f}")
+        # Scorer against the better rule-based bot on the same pairings.
+        bots = {b: {r["team_pair_index"]: ra.won(r) for r in baselines.scripted_records[b]
+                    if r["opponent"] == opponent} for b in ("typebot", "heuristic")}
+        best = max(bots, key=lambda b: np.mean(list(bots[b].values())))
+        for name in ORDER:
+            m, _, common = win_matrix(conditions[name], opponent)
+            bot = np.array([[bots[best][i] for i in common]])
+            lo, hi = hierarchical_bootstrap(m, bot, rng)
+            tag = MACRO[name] + OPP_MACRO[opponent]
+            num[f"VsBot{tag}"] = signed(m.mean() - bot.mean())
+            num[f"AbsVsBot{tag}"] = f"{100 * abs(m.mean() - bot.mean()):.1f}"
+            num[f"VsBotCi{tag}"] = f"[{signed(lo)}, {signed(hi)}]"
+        for name in ORDER:
+            num[f"ToFiftyMed{MACRO[name]}{OPP_MACRO[opponent]}"] = k_text(
+                int(np.median(stats["conditions"][name][opponent]["to50"])))
+    gains = [stats["conditions"][n][o]["pooled"] - stats["conditions"][n][o]["sampled"]
+             for n in ORDER for o in ra.OPPONENTS]
+    num["GreedyGainMin"], num["GreedyGainMax"] = f"{100 * min(gains):.1f}", f"{100 * max(gains):.1f}"
+    hours = [ra.read_jsonl(run.folder / "checkpoint_manifest.jsonl")[-1]["training_seconds"] / 3600
+             for n in ORDER for run in conditions[n].finished]
+    num["HoursMin"], num["HoursMax"] = f"{min(hours):.1f}", f"{max(hours):.1f}"
+    num["HoursTotal"] = f"{sum(hours):.0f}"
 
     # ---- generalisation (RQ3) ---------------------------------------------------
     for name in ORDER:
@@ -688,7 +741,15 @@ def main() -> None:
     else:
         stats["move_order"] = {"conditions": {}, "contrasts": {}}
         drops = {}
-        for (name, opponent), (orig, shuf) in move_order.items():
+        seed_sets = {tuple(used) for _, _, used in move_order.values()}
+        if len(seed_sets) != 1:
+            print(f"warning: move-order seeds differ between conditions: {seed_sets}")
+        move_seeds = sorted(set.intersection(*(set(s) for s in seed_sets)))
+        stats["move_order"]["seeds"] = move_seeds
+        words = {3: "three", 4: "four", 5: "five"}
+        num["MoveSeedsWord"] = words.get(len(move_seeds), str(len(move_seeds)))
+        num["MoveSeedsRange"] = f"{move_seeds[0]}--{move_seeds[-1]}"
+        for (name, opponent), (orig, shuf, _) in move_order.items():
             drop = shuf - orig
             drops[(name, opponent)] = drop
             lo, hi = paired_bootstrap(shuf, orig, rng)
@@ -702,10 +763,11 @@ def main() -> None:
             num[f"MoveOrig{tag}"] = p100(orig.mean())
             num[f"MoveShuf{tag}"] = p100(shuf.mean())
             num[f"MoveChange{tag}"] = signed(drop.mean())
+            num[f"AbsMoveChange{tag}"] = f"{100 * abs(drop.mean()):.1f}"
             num[f"MoveChangeCi{tag}"] = f"[{signed(lo)}, {signed(hi)}]"
             num[f"MoveChangeMin{tag}"] = signed(min(per_seed))
             num[f"MoveChangeMax{tag}"] = signed(max(per_seed))
-        for a, b in (("slot", "shared"), ("slot", "separate"), ("slot_typebot", "shared")):
+        for a, b in (("slot", "shared"), ("slot", "separate")):
             for opponent in ra.OPPONENTS:
                 da, db = drops[(a, opponent)], drops[(b, opponent)]
                 lo, hi = contrast_bootstrap(da, db, rng)
@@ -820,9 +882,25 @@ def write_tables(folder: Path, stats: dict, behaviour: dict) -> None:
             by_seed = dict(zip(e["seeds"], e["per_seed"]))
             cells = [p100(by_seed[seed]) if seed in by_seed else "--" for seed in all_seeds]
             lines.append(" & ".join([TEX[name], opponent, *cells, p100(e["sampled"]),
-                                     f"{100 * np.mean(e['slope']):+.1f}"]) + r" \\")
+                                     signed(np.mean(e['slope']))]) + r" \\")
     lines += [r"\bottomrule", r"\end{tabular}"]
     (folder / "tab_per_seed.tex").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    lines = [r"\begin{tabular}{@{}lccc@{}}", r"\toprule",
+             r"Agent & vs typebot & vs heuristic & gap [95\% CI] \\", r"\midrule"]
+    for name in ORDER:
+        g = stats["generalisation"][name]
+        lines.append(" & ".join([TEX[name], p100(c[name]["typebot"]["pooled"]),
+                                 p100(c[name]["heuristic"]["pooled"]),
+                                 f"{signed(g['gap'])} [{signed(g['hier_low'])}, {signed(g['hier_high'])}]"])
+                     + r" \\")
+    lines.append(r"\midrule")
+    for agent in ra.SCRIPTED_AGENTS:
+        t, h = (stats["baselines"][f"{agent}_{o}"] for o in ra.OPPONENTS)
+        lines.append(" & ".join([r"\textit{" + names[agent] + "}", p100(t), p100(h), signed(h - t)])
+                     + r" \\")
+    lines += [r"\bottomrule", r"\end{tabular}"]
+    (folder / "tab_generalisation.tex").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     lines = [r"\begin{tabular}{@{}llcccc@{}}", r"\toprule",
              r"Question & opponent & difference & 95\% CI (seeds + teams) & 95\% CI (teams only) & "
@@ -834,7 +912,7 @@ def write_tables(folder: Path, stats: dict, behaviour: dict) -> None:
                 f"{rq}: {label}", opponent, signed(s["diff"]),
                 f"[{signed(s['hier_low'])}, {signed(s['hier_high'])}]",
                 f"[{signed(s['pair_low'])}, {signed(s['pair_high'])}]",
-                f"{s['perm_p']:.2f} / {s['welch_p']:.3f}"]) + r" \\")
+                f"{s['perm_p']:.3f} / " + (f"{s['welch_p']:.3f}" if s['welch_p'] >= 0.001 else "$<$0.001")]) + r" \\")
     lines += [r"\bottomrule", r"\end{tabular}"]
     (folder / "tab_statistics.tex").write_text("\n".join(lines) + "\n", encoding="utf-8")
 

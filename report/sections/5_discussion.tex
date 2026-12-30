@@ -1,34 +1,21 @@
 \section{Discussion}
 \label{sec:discussion}
 
-\textbf{How well is the problem solved?} With about 13 CPU-hours per seed, the best agent (\ScorerTB) wins \numWinScorerTBTB\% and \numWinScorerTBH\% of matched games against two rule-based bots. That is over six times the random agent, and 10--14 points above the better bot playing the same seats. This is strong play for the compute available, but not expert play.
+\textbf{How well is the problem solved?} Our best agent, \ScorerTB, wins \numWinScorerTBTB\% and \numWinScorerTBH\% against two rule-based bots, over six times the random agent's rate. The raw rate flatters it: the best scripted player already wins 51--54\%, so learning adds roughly 7--11 points. That is a solid result for about 14 hours on a few CPU cores, but it is a best response to scripted play, and we have not tested it against humans.
 
-\textbf{What limits it?} Team matchup and dice decide many games.
-\begin{itemize}
-  \item Of the 500 typebot pairings, \numSlotNeverTB\% were never won by any \Scorer\ seed and \numSlotAlwaysTB\% were won by all three.
-  \item Only \numAnyNeverTB\% were lost by all 12 trained policies, so few losses are forced by the teams alone.
-  \item On \numSlotSplitTB\% of pairings the three \Scorer\ seeds disagree, so in-battle randomness and small policy differences decide much of the outcome.
-  \item Grouping pairings by how many of the five scripted agents won them shows where the scorer helps (Appendix Figure~\ref{fig:difficulty}). Its gain over \Flat\ is largest on contested pairings (\numDiffGainMediumTB\ points), where move choice decides the game. It is smaller on hard pairings (\numDiffGainHardTB), often lost whatever the policy does, and on easy ones (\numDiffGainEasyTB), which both win.
-\end{itemize}
-RQ4 shows that easy training opponents are not the main limit. RQ2 shows that value estimation is not either: all critics reach similar explained variance, low in absolute terms (about 0.3), as expected when outcomes are largely random given the visible state. What remains is behavioural. The agent rarely leaves a bad matchup, a decision that pays off only after the opponent's reply. It also cannot plan over the dice or remember more than our features record.
-
-\textbf{Why does scoring actions work?} The scorer's lead appears within the first 50k decisions and against \emph{all three} training opponents, including the random one (Appendix Figure~\ref{fig:trainopp}). It is a learning-efficiency effect, not exploitation of a particular opponent. We attribute it to the inductive bias. A flat head must learn which of 3{,}267 inputs describe ``its'' move, for 48 move instances spread over four indices. The scorer applies one function to 87 move features, so what it learns about Earthquake in slot~0 transfers immediately to Surf in slot~1. Comparing estimated damage, knock-out chance and usability across moves is easy for it. The flat heads have the same features and learn far more slowly, so the architecture is what makes the features usable. Neither the critic (RQ2) nor capacity (the two actors are within 5\% in size) explains the gap.
+\textbf{Why does scoring actions work?} A flat head must learn separately, for each output, which of 3{,}267 inputs describe ``its'' move. Our pool never changes a Pok\'emon's move order, so ``for Garchomp, slot~0 is good'' works in training. The move-order test shows that flat heads depend on that order, either because they memorised it or because each output never saw other moves' features in its slot. Two things fix this. The \emph{direct path} hands each logit its own action's features, so nothing has to be searched for. \emph{Sharing} makes every move choice teach the same move scorer, where \Untied\ spreads the same data over seven, and only sharing also frees the policy from the slot order. This may explain why flat PPO holds the same features yet does not clearly beat a rule that reads them directly. \Scorer's lead over \Flat\ appears against all three training opponents and at every level of pairing difficulty (Appendix Figures~\ref{fig:difficulty} and~\ref{fig:trainopp}).
 
 \textbf{Strengths and weaknesses.}
 \begin{itemize}
-  \item \emph{Scorer:} fast, consistent across seeds, and generalises. It relies on hand-designed action features, including an approximate damage formula, and is only partly equivariant: its context network reads moves in order.
-  \item \emph{Flat heads:} need no action structure, which matters where actions have no natural features. They are slow, and with a shared trunk unreliable: one seed finished at 35\%.
-  \item \emph{PPO:} stable in every run (approximate KL $\approx0.03$), but data-hungry, at about 85k battles per seed.
+  \item \emph{The scorer} learns fast, ends with similar results in all five seeds and is robust to move order. It relies on hand-designed action features, and is not strictly order-independent, because its context network still reads the moves in order.
+  \item \emph{PPO} never diverged, but it was not uniformly stable. One \Flat\ policy lost roughly 7--13 points at its last checkpoint, and a \Scorer\ retrained as a check fell from 67\% to 40\% within 25k decisions, neither with a warning in the logged KL divergence. PPO also needed about 80k battles per run. Off-policy $Q$-learning with the same scorer~\citep{he2016drrn} might need fewer.
 \end{itemize}
 
+\textbf{What limits the agent now?} We tested three explanations for the 60\% plateau and confirmed none. We also do not know how high a win rate the dice allow: when a scripted bot replays the same 500 pairings, the winner changes in \numFlipMin--\numFlipMax\%. Untested causes include lookahead, which should matter most for switching, since that pays off a turn later, and memory of how the opponent has played.
+
 \textbf{Limitations.}
-\begin{enumerate}
-  \item \emph{Three seeds per condition.} This bounds the permutation $p$ at 0.05 and makes the seed part of the bootstrap optimistic. RQ1 and RQ2b hold for every seed; RQ2a and RQ4 are only suggestive.
-  \item \emph{One hyperparameter setting}, tuned for neither architecture.
-  \item \Flat\ \emph{had not converged} at $10^6$ decisions.
-  \item \emph{One held-out opponent}, of the same rule-based kind as typebot. Generalisation to self-play or human opponents is untested.
-  \item \emph{A restricted domain}: 12 species with fixed sets, and no team building.
-  \item The motivating slot-0 audit is unarchived, and the original agent was not re-run under the final protocol.
-  \item Checkpoint points are noisy (100 battles each), so our claims rest on the final 500-battle evaluations.
-  \item Showdown's dice are not seeded: paired battles share teams but not luck.
-\end{enumerate}
+\begin{itemize}
+  \item \emph{Statistics.} Five seeds is still few. We chose the late average as the deciding view only after one final policy collapsed, so we report both. We do not correct for multiple tests.
+  \item \emph{Short ablations.} \Untied\ and \Deep\ trained for 150k decisions, so they explain the scorer's early lead, not its final one, and their actors are 16--22\% larger than \Scorer's.
+  \item \emph{Scope.} We used one untuned hyperparameter setting, one hand-written rule as the no-learning control, two rule-based test bots and 12 species with fixed sets.
+\end{itemize}

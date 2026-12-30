@@ -1,0 +1,104 @@
+{
+  "weights": "/home/claude/exp/runs/experiments/deepflat_followup/seed_44/policy.pt",
+  "seed": 2027,
+  "opponent_rng_seed": 11400714819323198462,
+  "seeds": {
+    "team_selection": 2027,
+    "sampled_action_base": 2027,
+    "python_opponent_rng": 11400714819323198462,
+    "showdown_rng_controlled": false
+  },
+  "opponents": [
+    "typebot",
+    "heuristic"
+  ],
+  "max_concurrent_battles": 10,
+  "move_order_shuffle": {
+    "seed": 7,
+    "scheme": "per team pairing, each of the agent's Pokemon gets a random derangement of its four moves (no move keeps its slot); the opponent's team is unchanged"
+  },
+  "results": {
+    "typebot": [
+      {
+        "mode": "greedy",
+        "battles": 500,
+        "wins": 89,
+        "ties": 0,
+        "win_rate": 0.178,
+        "wilson_95": [
+          0.14696488670733526,
+          0.21394518854990435
+        ],
+        "decisions_per_battle": 13.656,
+        "wait_steps": 603,
+        "cap_forfeits": 0,
+        "status_setup_move_counts": {
+          "calmmind": 41,
+          "protect": 94,
+          "roost": 194,
+          "slackoff": 115,
+          "spore": 237,
+          "swordsdance": 77,
+          "synthesis": 119,
+          "thunderwave": 37,
+          "willowisp": 378
+        },
+        "concurrent_battles": 10,
+        "elapsed_seconds": 49.13
+      }
+    ],
+    "heuristic": [
+      {
+        "mode": "greedy",
+        "battles": 500,
+        "wins": 77,
+        "ties": 0,
+        "win_rate": 0.154,
+        "wilson_95": [
+          0.1250106802783401,
+          0.18826536332105404
+        ],
+        "decisions_per_battle": 13.998,
+        "wait_steps": 649,
+        "cap_forfeits": 0,
+        "status_setup_move_counts": {
+          "calmmind": 43,
+          "protect": 84,
+          "roost": 240,
+          "slackoff": 135,
+          "spore": 290,
+          "swordsdance": 73,
+          "synthesis": 121,
+          "thunderwave": 38,
+          "willowisp": 359
+        },
+        "concurrent_battles": 10,
+        "elapsed_seconds": 44.17
+      }
+    ]
+  },
+  "battle_records": {
+    "schema_version": 1,
+    "path": "/home/claude/exp/runs/experiments/deepflat_followup/seed_44/evaluation_shuffled.battles.jsonl",
+    "records": 1000,
+    "team_pair_id_format": "<seed>:<zero-padded-pair-index>"
+  },
+  "provenance": {
+    "project_commit": "3f6323269a8b93b42280548b136e946e39443677",
+    "project_working_tree_dirty": true,
+    "showdown_commit": null,
+    "evaluation_fingerprint": "ee6567622e6f022f03e9f865a875e2231635b2f454a65895d39087165006313c",
+    "poke_env": "0.16.1"
+  },
+  "first_move_baselines": {
+    "cache": "/home/claude/exp/runs/experiments/deepflat_followup/seed_44/agent_mode_baselines.json",
+    "computed": [],
+    "reused": []
+  },
+  "scripted_agent_baselines": {
+    "computed": [],
+    "reused": []
+  },
+  "note": "Team selection is seeded and matched across modes. Python opponent randomness is reseeded identically for each mode; concurrent battle scheduling can affect its draw order. Showdown battle randomness is not guaranteed to be controlled by this seed.",
+  "feature_greedy_tera_legal_turns": {}
+}

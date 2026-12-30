@@ -4,56 +4,56 @@
 \begin{figure}[t]
   \centering
   \includegraphics[width=\linewidth]{figures/fig_learning_curves.pdf}
-  \caption{Learning curves: greedy win rate of checkpoints every 25k decisions (100 battles each, about $\pm10$ points of noise), mean of three seeds with the seed range shaded. Decision 0 is the untrained network. Dashed lines: scripted agents on the same pairings. Dotted line: the better of the two rule-based bots playing our side.}
+  \caption{Learning curves: greedy win rate every 25k decisions (100 battles per point and seed), mean of five seeds with the seed range shaded. Decision~0 is the untrained network (seeds 42--44). Rules are shown on the same 100 pairings.}
   \label{fig:curves}
 \end{figure}
 
 \begin{table}[t]
-  \caption{Final greedy win rate (\%) over 500 matched battles per seed and opponent: pooled over three seeds, $\pm$ the seed standard deviation (pooled Wilson 95\% intervals are about $\pm2.5$). AUC: mean checkpoint win rate over training. To 50\%: range over seeds of the first checkpoint at which a three-checkpoint average reaches 50\%. Italics: scripted agents playing our side on the same pairings.}
+  \caption{Greedy win rate (\%). \emph{Final}: last policy, mean $\pm$ standard deviation over five seeds (500 battles per seed and opponent). \emph{Late avg.}: mean of the checkpoints after 500k (100 battles each, on the first 100 pairings). Scripted agents play the same 500 pairings once (95\% interval about $\pm4$ points); $^\dagger$over 2{,}000 battles, those pairings and three further sets.}
   \label{tab:results}
   \centering\small
-  \input{generated/tab_results}
+  \input{generated/tab_main}
 \end{table}
 
-\textbf{All agents learn substantially.} Untrained networks win \numUntrainedFlatTB--\numUntrainedFlatCriticTB\% against typebot, close to the random agent's \numBaseRandomTB\%. Every trained agent ends far above the random and always-first-move baselines (Figure~\ref{fig:curves}, Table~\ref{tab:results}). Both \Scorer\ variants also clearly beat the rule-based bots playing the same seats. The better bot wins \numBaseHeuristicTB\% against typebot and \numBaseTypebotH\% against the heuristic bot, while \Scorer\ wins \numWinScorerTB\% and \numWinScorerH\%. Greedy play beats sampled play in every condition, by 0.6--3.8 points. The policy's remaining entropy ($\approx0.45$ nats) is therefore mostly noise rather than useful mixing.
-
-\textbf{RQ1: the scorer learns about ten times faster and ends higher.}
+\textbf{RQ1: the scorer learns several times sooner and ends about 11 points higher} (Figure~\ref{fig:curves}, Table~\ref{tab:results}). Untrained networks win \numUntrainedScorerTB--\numUntrainedFlatCriticTB\% against typebot, about the same as the random agent.
 \begin{itemize}
-  \item \emph{Speed.} \Scorer\ passes 50\% against typebot after \numToFiftyScorerTB\ decisions; \Flat\ needs \numToFiftyFlatTB. Mean win rates over training are \numAucScorerTB\% and \numAucFlatTB\%.
-  \item \emph{Final win rate.} \Scorer\ leads by \numDiffRqOneTB\ points against typebot (95\% CI \numCiRqOneTB) and by \numDiffRqOneH\ against the held-out bot (\numCiRqOneH). Every \Scorer\ seed beats every \Flat\ seed against both opponents (permutation $p=0.05$, the minimum possible).
-  \item \emph{Consistency.} \Scorer's seeds lie within \numMinScorerTB--\numMaxScorerTB\% against typebot; \Flat's span \numMinFlatTB--\numMaxFlatTB\%. This \Flat\ outlier widens the intervals: resampling teams alone gives \numPairCiRqOneTB.
-  \item \emph{Caveat.} \Flat\ is still improving slowly in the second half of training (\numSlopeFlatTB\ points per 100k decisions, against \numSlopeScorerTB\ for \Scorer). The gap at $10^6$ decisions therefore overstates the eventual one, although at that rate closing it would take millions of decisions.
+  \item \emph{Speed.} In training, every \Scorer\ seed wins 45\% of its battles against typebot within \numReachMaxScorer\ decisions (rolling average over 1{,}000 battles). No seed of either flat network gets there before \numReachMinFlats. In greedy evaluation (three-checkpoint average), \Scorer\ reaches 50\% by 100k in every seed, the flat networks between 200k and 950k.
+  \item \emph{Strength.} Every \Scorer\ seed beats every \Flat\ seed against both bots ($p=\numPermRqOneTB$). The final gap (\numAbsDiffRqOneTB\ and \numAbsDiffRqOneH\ points) is inflated by one \Flat\ seed whose last checkpoint dropped, leaving it at \numMinFlatTB\% against typebot. In late training, the gap is \numLateAbsRqOneTB\ points against either bot (Table~\ref{tab:late}; all seeds and tests in Appendix Tables~\ref{tab:perseed} and~\ref{tab:stats}).
+\end{itemize}
+
+\begin{table}[t]
+  \caption{Differences in greedy win rate (points) with 95\% intervals over seeds and team pairings. Where the two views disagree, we trust the late average, because it does not depend on one checkpoint.}
+  \label{tab:late}
+  \centering\footnotesize\setlength{\tabcolsep}{2.4pt}
+  \input{generated/tab_late}
+\end{table}
+
+\textbf{RQ2: the gain comes from scoring actions, not from the separate critic.}
+\begin{itemize}
+  \item \emph{Critic, initialisation and clipping} have no detectable effect on late win rate (\numLateDiffRqTwoaTB\ \numLateCiRqTwoaTB\ and \numLateDiffRqTwoaH\ \numLateCiRqTwoaH). The scorer adds \numLateAbsRqTwobTB\ points against either bot.
+  \item \emph{Early in training, sharing and the direct path both matter; we found no gain from depth} (Figure~\ref{fig:why}a). Averaged over both bots and the first 150k decisions, \FlatCritic\ wins \numEarlyFlatCritic\%. Extra depth changes that by \numDepthGain\ points \numDepthGainCi\ (\Deep), adding the direct path gains \numPathGainAbs\ \numPathGainCi\ (\Untied), and sharing the scorer gains another \numSharingGainAbs\ \numSharingGainCi, reaching \numEarlyScorer\% (\Scorer).
+  \item \emph{Without sharing, policies are tied to the slot order they trained on} (Figure~\ref{fig:why}b). Rearranging our moves costs the flat heads 14--19 points, leaving them at 30--32\%, not far above always-first-move. \Scorer\ and \ScorerTB\ change by at most 2 points, and all four intervals include zero (Appendix Table~\ref{tab:moveorder}). After 150k decisions, \Untied\ still loses \numUntiedMoveAbsTB\ and \numUntiedMoveAbsH, and \Deep\ \numDeepMoveAbsTB\ and \numDeepMoveAbsH.
 \end{itemize}
 
 \begin{figure}[t]
   \centering
-  \includegraphics[width=\linewidth]{figures/fig_comparisons.pdf}
-  \caption{(a) Difference in final greedy win rate for each research question, with 95\% hierarchical-bootstrap intervals over training seeds and team pairings. (b) Win rate against the never-seen heuristic bot minus win rate against typebot; clearly negative would indicate exploiting typebot.}
-  \label{fig:comparisons}
+  \includegraphics[width=\linewidth]{figures/fig_why.pdf}
+  \caption{Why the scorer helps. (a) Win rate averaged over both bots in the first 150k decisions (mean of five seeds, range shaded). (b) Change in final win rate when our Pok\'emon's moves are rearranged, with 95\% intervals. \Untied\ and \Deep\ are tested after 150k decisions, the others after $10^6$.}
+  \label{fig:why}
 \end{figure}
 
-\textbf{RQ2: the gain comes from the scorer, not the critic} (Figure~\ref{fig:comparisons}a).
+\textbf{RQ3: flat PPO does not clearly beat a simple rule over its own features; the scorers do.} The feature-greedy rule wins 48.5\% against typebot and 52.3\% against the heuristic bot, which we had fixed in advance as the main test.
 \begin{itemize}
-  \item \emph{Separate critic alone} (\FlatCritic\ $-$ \Flat): small and uncertain, \numDiffRqTwoaTB\ points against typebot (\numCiRqTwoaTB) and \numDiffRqTwoaH\ against the heuristic bot (\numCiRqTwoaH).
-  \item \emph{Scorer, critic held fixed} (\Scorer\ $-$ \FlatCritic): large and clear, \numDiffRqTwobTB\ (\numCiRqTwobTB) and \numDiffRqTwobH\ (\numCiRqTwobH). That is 83\% and 58\% of the RQ1 gain.
-  \item \emph{Training curves} (Appendix Figure~\ref{fig:dynamics}): the two flat heads have the same training win rate against typebot throughout (\numTrainTBFlat\% vs.\ \numTrainTBFlatCritic\% at the end). Over its first 50k decisions, \Scorer\ already wins \numTrainTBEarlyScorer\% against typebot, against \numTrainTBEarlyFlat--\numTrainTBEarlyFlatCritic\% for the flat heads.
-  \item \emph{Value fitting is not the bottleneck.} \Flat's shared network explains the \emph{most} return variance (\numEvFlat\ vs.\ \numEvScorer), yet \Flat\ plays worst. The separate critic does make the flat head more reliable (seed SD \numSdFlatCriticTB\ vs.\ \numSdFlatTB\ points), consistent with reduced actor--critic interference~\citep{cobbe2021ppg}, but not better.
+  \item \emph{The scorers} lead the rule by \numFgPoolAbsScorerTBH\ points \numFgPoolCiScorerTBH\ (\ScorerTB) and \numFgPoolAbsScorerH\ \numFgPoolCiScorerH\ (\Scorer). By our rule, these are ``substantial'' (10 or more) and ``modest'' (3--10), but in late training both lead by about \numFgLateAbsScorerH, so we do not rank them (Appendix Table~\ref{tab:control}). They also beat typebot, the best scripted player, by \numBestBotAbsScorerH--\numBestBotAbsScorerTBH\ points.
+  \item \emph{The flat networks} get the same features and improve for most of a million decisions, only to end near the rule, with wide intervals. The final \Flat\ policies trail it by \numFgPoolAbsFlatH\ points \numFgPoolCiFlatH\ against the heuristic bot.
+  \item \emph{What is learned?} The rule only attacks. The scorers also spend 18--20\% of their moves on healing, status and set-up, and sometimes switch by choice (Appendix Table~\ref{tab:behaviour}). Such moves are not a skill in themselves, since random play uses them for \numStatusShareRandom\% of moves.
+  \item \emph{Unseen opponent.} Every condition wins about as often against the held-out heuristic bot as against typebot (within 3 points; Appendix Table~\ref{tab:gen}). This is only a mild test, because both bots weigh damage and type matchups.
 \end{itemize}
 
-\textbf{RQ3: every policy generalises to the unseen opponent.} Against the heuristic bot, each condition's win rate is within 3 points of its typebot win rate, and every interval contains zero (Figure~\ref{fig:comparisons}b). For \Scorer\ the gap is \numGapScorer\ (\numGapCiScorer). For \ScorerTB, trained \emph{only} against typebot, it is \numGapScorerTB\ (\numGapCiScorerTB). The agents learn general battle skill rather than typebot-specific exploits, at least against rule-based opponents.
-
-\textbf{RQ4: easy training opponents explain little of the plateau.} Training only against typebot gives a small, seed-consistent gain against typebot: \numDiffRqFourTB\ points (\numCiRqFourTB), with all three \ScorerTB\ seeds above all \Scorer\ seeds. Against the heuristic bot the gain is \numDiffRqFourH\ (\numCiRqFourH). \ScorerTB\ plateaus just as early: its second-half slope is \numSlopeScorerTBTB\ points per 100k decisions, and its training win rate against typebot ends at \numTrainTBScorerTB\% against \Scorer's \numTrainTBScorer\%. Typebot-only training does change behaviour. \ScorerTB\ leaves bad matchups more often (\numBadSwitchScorerTB\% vs.\ \numBadSwitchScorer\%; Table~\ref{tab:behaviour}), closer to typebot's own \numBadSwitchBotTypebot\%.
-
-\begin{table}[t]
-  \caption{Final greedy behaviour, pooled over seeds and both opponents. Slot-0 rate: how often move slot~0 was chosen when legal. Vol.\ switches: voluntary switches per decision. Leaves bad matchup: share of type-disadvantaged decisions on which the agent switched out. Status/set-up: share of moves that do no damage.}
-  \label{tab:behaviour}
-  \centering\small
-  \input{generated/tab_behaviour}
-\end{table}
-
-\textbf{What the agents learned} (Table~\ref{tab:behaviour}).
+\textbf{RQ4: what limits the scorers?} \Scorer\ improves little after about 200k decisions, staying near 60\%. We tested three possible causes, and separately how exploitable the policy is.
 \begin{itemize}
-  \item \emph{No slot-0 collapse.} Learned agents choose slot~0 \numSlotZeroFlat--\numSlotZeroFlatCritic\% of the time when it is legal, against 100\% for always-first-move. With the action features and the \texttt{win} reward, even the flat head no longer takes the slot-0 shortcut of our first agent. The scorer therefore does not win by removing a collapse: it learns better values for moves and switches, and learns them faster.
-  \item \emph{Status moves.} All agents use status and set-up moves (Spore, Will-O-Wisp, Swords Dance). \Flat\ uses the most (\numStatusFlat\% of moves) yet wins least, which suggests some of those turns are wasted.
-  \item \emph{Switching} is the clearest weakness: \Scorer\ leaves a type-disadvantaged matchup only \numBadSwitchScorer\% of the time.
+  \item \emph{Easy opponents: little evidence.} Typebot-only training adds \numFinalAbsRqFourTB\ and \numFinalAbsRqFourH\ points to the final policies. A test on seed means calls this significant ($p=\numPermRqFourTB$ and \numPermRqFourH), but the wider intervals include zero, and in late training the gain is only \numLateAbsRqFourTB\ and \numLateAbsRqFourH.
+  \item \emph{Training time: no sign.} Two \Scorer\ runs to 1.5M decisions average 59\% against typebot after 1M, against 61\% between 500k and 1M.
+  \item \emph{Noisy updates: not shown.} With three seeds, quieter updates gained \numLowNoiseFirstAbs\ points and met our rule. We then added a control with the original settings and two more seeds. The gain over the control is only \numLowNoiseNetAbs\ points \numLowNoiseNetCi, so we claim nothing.
+  \item \emph{Exploitability: none found.} Exploiters trained against frozen \ScorerTB\ policies win \numExploit\% on average, about the same as a victim playing itself (\numMirror\%; Appendix Table~\ref{tab:exploiter}). With the same budget, the same learner reaches about 60\% against typebot. A longer-trained exploiter could still do better.
 \end{itemize}

@@ -59,7 +59,7 @@ def bounded(value, scale: float = 1.0, low: float = 0.0, high: float = 1.0) -> f
         result = float(value) / scale
     except (TypeError, ValueError):
         return 0.0
-    return float(np.clip(result, low, high)) if math.isfinite(result) else 0.0
+    return min(max(result, low), high) if math.isfinite(result) else 0.0
 
 
 def hp(mon) -> float:

@@ -11,7 +11,7 @@ from torch.distributions import Categorical
 from features import (LEGACY_N_FEATURES, MOVE_SLOT_WIDTH, MOVE_SLOTS_START, N_FEATURES,
                       TEAM_SIZE, TEAM_SLOT_WIDTH, TEAM_SLOTS_START)
 ACTION_COUNT = 26
-ARCHITECTURES = ("slot", "separate", "shared")
+ARCHITECTURES = ("slot", "untied", "deepflat", "separate", "shared")
 
 
 def _check_mask(mask: torch.Tensor) -> None:
@@ -138,15 +138,57 @@ class SlotActorCritic(nn.Module):
         return Categorical(logits=logits), self.critic(x).squeeze(-1)
 
 
+class UntiedSlotActorCritic(SlotActorCritic):
+    """Ablation: the slot network without weight sharing.
+
+    Identical inputs, depth, widths, initialisation and critic, but every move
+    slot and every team position has its OWN scorer. It keeps the direct path
+    from an action's features to that action's logit and removes only the
+    sharing across slots, so slot vs untied isolates weight sharing.
+    """
+
+    def __init__(self, input_dim: int = N_FEATURES, hidden: int = 256, context: int = 128):
+        super().__init__(input_dim, hidden, context)
+        self.move_scorer = nn.ModuleList(
+            _mlp(context + MOVE_SLOT_WIDTH, 128, 1, 0.01) for _ in range(4))
+        self.switch_scorer = nn.ModuleList(
+            _mlp(context + TEAM_SLOT_WIDTH, 128, 1, 0.01) for _ in range(TEAM_SIZE))
+
+    @staticmethod
+    def _score(scorer: nn.ModuleList, context: torch.Tensor, slots: torch.Tensor) -> torch.Tensor:
+        return torch.cat([net(torch.cat((context, slots[..., i, :]), dim=-1))
+                          for i, net in enumerate(scorer)], dim=-1)
+
+
+class DeepFlatActorCritic(UntiedSlotActorCritic):
+    """Ablation: the untied network without the direct path.
+
+    Depth, widths, initialisation, separate scorers and critic match UNTIED, but
+    each scorer reads only the context, never its own action's features. So
+    untied vs deepflat isolates the direct path, and deepflat vs separate shows
+    what the extra depth does on its own.
+    """
+
+    def __init__(self, input_dim: int = N_FEATURES, hidden: int = 256, context: int = 128):
+        super().__init__(input_dim, hidden, context)
+        self.move_scorer = nn.ModuleList(_mlp(context, 128, 1, 0.01) for _ in range(4))
+        self.switch_scorer = nn.ModuleList(_mlp(context, 128, 1, 0.01) for _ in range(TEAM_SIZE))
+
+    @staticmethod
+    def _score(scorer: nn.ModuleList, context: torch.Tensor, slots: torch.Tensor) -> torch.Tensor:
+        return torch.cat([net(context) for net in scorer], dim=-1)
+
+
 PolicyModel = ActorCritic3 | SeparateActorCritic | SlotActorCritic
 
 
 def build_model(architecture: str = "slot", *, legacy_features: bool = False) -> PolicyModel:
     input_dim = LEGACY_N_FEATURES if legacy_features else N_FEATURES
-    if architecture == "slot":
+    scorers = {"slot": SlotActorCritic, "untied": UntiedSlotActorCritic, "deepflat": DeepFlatActorCritic}
+    if architecture in scorers:
         if legacy_features:
             raise ValueError("The slot architecture needs the action-slot features.")
-        return SlotActorCritic(input_dim)
+        return scorers[architecture](input_dim)
     if architecture == "separate":
         return SeparateActorCritic(input_dim)
     if architecture == "shared":
@@ -164,6 +206,9 @@ def load_policy(source) -> PolicyModel:
         source, map_location="cpu", weights_only=True)
     if "move_scorer.0.weight" in state:
         model: PolicyModel = SlotActorCritic(state["context.0.weight"].shape[1])
+    elif "move_scorer.0.0.weight" in state:
+        direct = state["move_scorer.0.0.weight"].shape[1] > state["context.2.weight"].shape[0]
+        model = (UntiedSlotActorCritic if direct else DeepFlatActorCritic)(state["context.0.weight"].shape[1])
     elif "actor.0.weight" in state:
         model = SeparateActorCritic(state["actor.0.weight"].shape[1])
     elif "encoder.0.weight" in state:
