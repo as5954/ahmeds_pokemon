@@ -1,11 +1,11 @@
 {
-  "started": "2026-12-21T16:53:53.100786+00:00",
-  "project_commit": null,
+  "started": "2026-12-29T17:15:00.477491+00:00",
+  "project_commit": "d1fcbffeeb2b412e7e922d18bd8d36636bf320eb",
   "runs": {
-    "shared": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/shared_20261208_155856",
-    "separate": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/separate_20261218_144646",
-    "slot": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/slot_20261208_165622",
-    "slot_typebot": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/slot_typebot_20261218_144651"
+    "shared": "/home/claude/fg/runs/experiments/shared_20261208_155856",
+    "separate": "/home/claude/fg/runs/experiments/separate_20261218_144646",
+    "slot": "/home/claude/fg/runs/experiments/slot_20261208_165622",
+    "slot_typebot": "/home/claude/fg/runs/experiments/slot_typebot_20261218_144651"
   },
   "eval_seed": 2027,
   "shuffle_seed": 7,

@@ -1,13 +1,13 @@
 \section{Problem domain}
 \label{app:domain}
 
-\textbf{Format.} The format is the custom Showdown format \texttt{[Gen 9] RL 3v3 Singles}, using the rules \emph{Obtainable}, \emph{Species Clause}, \emph{HP Percentage Mod}, \emph{Cancel Mod} and \emph{Endless Battle Clause}, with exactly three Pok\'emon per team. Terastallisation and other gimmicks are disabled. There is no team preview: the first Pok\'emon drawn leads. Teams are drawn uniformly without replacement from the roster in Table~\ref{tab:roster}. A battle is forfeited at 120 turns; this happened once in 991k training battles and never in evaluation.
+\textbf{Format.} The format is the custom Showdown format \texttt{[Gen 9] RL 3v3 Singles}, using the rules \emph{Obtainable}, \emph{Species Clause}, \emph{HP Percentage Mod}, \emph{Cancel Mod}, \emph{Endless Battle Clause} and \emph{Terastal Clause}, with exactly three Pok\'emon per team. Terastallisation and other gimmicks are disabled. There is no team preview: the first Pok\'emon drawn leads. Teams are drawn uniformly without replacement from the roster in Table~\ref{tab:roster}. A battle is forfeited at 120 turns. In the 20 main runs this happened once in \numTrainingBattles\ training battles and never in evaluation (the longest took 119 turns). In the follow-up studies it happened in one evaluation battle and five training battles against scripted bots, and more often when two learned policies met (Table~\ref{tab:exploiter}).
 
-\begin{table}[h]
+\begin{table}[!htbp]
   \caption{The fixed roster. Every Pok\'emon is level 100 with the item, ability and moves shown (EVs and natures are in \texttt{pool.py}). 39 distinct moves in total.}
   \label{tab:roster}
   \centering\footnotesize
-  \begin{tabular}{@{}lll@{}}
+  \resizebox{\linewidth}{!}{\begin{tabular}{@{}lll@{}}
     \toprule
     Pok\'emon @ item & Ability & Moves \\
     \midrule
@@ -24,88 +24,186 @@
     Amoonguss @ Rocky Helmet & Regenerator & Giga Drain, Sludge Bomb, Spore, Synthesis \\
     Kingambit @ Black Glasses & Supreme Overlord & Kowtow Cleave, Iron Head, Sucker Punch, Swords Dance \\
     \bottomrule
-  \end{tabular}
+  \end{tabular}}
 \end{table}
 
 \textbf{Observation layout} (\texttt{features.py}; all values scaled to $[-1,1]$):
 \begin{itemize}
   \item \emph{Global} (44 features): alive and revealed counts, turn, weather, terrain and side conditions for both sides.
   \item \emph{Pok\'emon blocks} ($6\times459$): our three Pok\'emon, then the revealed opponents sorted by species. Each block holds HP, stats (ours only), boosts, status, volatile effects, types, species, item, ability, a type-matchup proxy against the opposing active Pok\'emon, and four move descriptors of 83 features.
-  \item \emph{Legality} (25 features).
-  \item \emph{Action features} ($4\times87$ move groups $+\ 3\times32$ switch groups), as described in Section~\ref{sec:features}.
+  \item \emph{Team and legality} (25 features): for each of our Pok\'emon, whether it is active or fainted, its HP, type matchup, type threat and base Speed, plus four move-legality flags.
+  \item \emph{Action features} ($4\times87$ move groups $+\ 3\times32$ switch groups), as described in Section~\ref{sec:method}.
 \end{itemize}
-Opponent stats are never read. Damage estimates use the opponent's species base stats with a generic spread (31 IVs, 84 EVs, neutral nature).
+Opponent stats are never read. Damage estimates use the opponent's species base stats with a generic spread (31 IVs, 84 EVs, neutral nature). The estimated threat counts only the opponent's revealed damaging moves once it has revealed one, and falls back to its types before that, so it can underestimate.
 
 \section{Hyperparameters and settings}
 \label{app:hyper}
 
-\begin{table}[h]
-  \caption{Settings shared by all conditions. Only the architecture (and, for \ScorerTB, the training opponent) differ between conditions; the analysis script checks this from each run's saved configuration.}
+\begin{table}[!htbp]
+  \caption{Settings shared by all conditions.}
   \label{tab:hyper}
   \centering\footnotesize
-  \begin{tabular}{@{}ll@{\hspace{2em}}ll@{}}
+  \begin{tabular}{@{}p{0.34\linewidth}p{0.62\linewidth}@{}}
     \toprule
-    Rollout length & 256 decisions & Discount $\gamma$ / GAE $\lambda$ & 0.99 / 0.95 \\
-    PPO epochs / minibatch & 4 / 64 & Clip $\epsilon$ & 0.2 \\
-    Optimiser / learning rate & Adam / $3\times10^{-4}$ & Value / entropy coefficient & 0.5 / 0.01 \\
-    Gradient clip & 0.5 per network & Hidden activation & tanh \\
-    Policy output init.\ gain & 0.01 (orthogonal) & Reward & \texttt{win} (0.1 HP, 0.1 faint, $\pm$1 win) \\
-    Training budget & $10^6$ decisions per seed & Seeds & 42, 43, 44 \\
-    Curriculum & random 20\%, maxpower 30\%, typebot 50\% & Self-play & disabled \\
-    Checkpoint eval & every 25k: 100 battles $\times$ 2 opp.\ $\times$ 2 modes & Final eval & 500 battles $\times$ 2 opp.\ $\times$ 3 modes \\
-    Evaluation team seed & 2027 (same pairings for all agents) & Bootstrap resamples & 10{,}000 \\
-    Software & poke-env 0.16.1, PyTorch, Node 22 & Hardware & CPU only, 1 trainer $\approx$ 3 cores \\
+    Setting & Value \\
+    \midrule
+    Rollout / PPO epochs / minibatch & 256 decisions / 4 / 64 \\
+    Actor / critic parameters & \Flat\ 909k shared; \FlatCritic\ 909k / 903k; \Scorer\ 951k / 903k; \Untied\ 1{,}158k / 903k; \Deep\ 1{,}102k / 903k \\
+    Discount $\gamma$ / GAE $\lambda$ / clip $\epsilon$ & 0.99 / 0.95 / 0.2 \\
+    Optimiser / learning rate & Adam / $3\times10^{-4}$, constant \\
+    Value / entropy coefficient & 0.5 / 0.01 \\
+    Gradient-norm clip & 0.5 \\
+    Reward & 0.1 HP, 0.1 faint, $\pm1$ win/loss \\
+    Curriculum & random 20\%, maxpower 30\%, typebot 50\%; no self-play (\ScorerTB: typebot only) \\
+    Training budget / seeds & $10^6$ decisions / 42--46 \\
+    Checkpoint evaluation & every 25k decisions: 100 battles $\times$ 2 opponents $\times$ 2 modes \\
+    Final evaluation & 500 battles $\times$ 2 opponents, team seed 2027 \\
+    Bootstrap resamples & 10{,}000 \\
+    Software & poke-env 0.16.1, PyTorch, Node 22 \\
+    Hardware & CPU only, 16--24 decisions/s, \numHoursMin--\numHoursMax\,h per run, \numHoursTotal\,h in total \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-\textbf{How the hyperparameters were chosen.} We started from the PPO defaults recommended by \citet{schulman2017ppo} and \citet{andrychowicz2021matters}. Short exploratory runs (12 minutes, one or two seeds, not archived) compared entropy coefficients of 0.01 and 0.02 and the two rewards for the scorer. They showed no clear difference, so we kept the defaults. We did not tune per architecture: at about 13 hours per run, a sweep was beyond our budget. We list this as a limitation.
+\begin{table}[!htbp]
+  \caption{What differs between conditions. The saved configurations are otherwise identical. The logs do not record a code version, so we cannot prove that every run used identical code.}
+  \label{tab:conditions}
+  \centering\footnotesize
+  \begin{tabular}{@{}l@{\hspace{0.9em}}l@{\hspace{0.9em}}l@{\hspace{0.9em}}l@{\hspace{0.9em}}l@{}}
+    \toprule
+    Condition & Actor & Critic & Initialisation / clipping & Training opponents \\
+    \midrule
+    \Flat & flat & shared trunk & PyTorch default / whole network & curriculum \\
+    \FlatCritic & flat & separate & orthogonal / per network & curriculum \\
+    \Scorer & scorer & separate & orthogonal / per network & curriculum \\
+    \ScorerTB & scorer & separate & orthogonal / per network & typebot only \\
+    \Untied & one scorer per slot & separate & orthogonal / per network & curriculum \\
+    \Deep & same, context only & separate & orthogonal / per network & curriculum \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\textbf{How the hyperparameters were chosen.} We started from commonly used PPO defaults~\citep{schulman2017ppo, andrychowicz2021matters}. Exploratory 12-minute runs of the scorer (two or three seeds, recorded only in our notes) gave 48.5\% against typebot with the final settings, 48.7\% with the original reward, and 50.5\% with entropy coefficient 0.02. These differences are within noise, so we kept the defaults and the reward that puts winning first. We did not tune per architecture: at 12--17 hours per run, a sweep was beyond our budget.
+
+\textbf{Other runs.} For completeness, the archive also holds runs that we do not use as evidence:
+\begin{itemize}
+  \item eight 30-minute \Scorer\ runs from an earlier stage, a smoke test and a speed test;
+  \item \Flat\ and \Scorer\ runs from 7~December that stopped after about 25--33k decisions, and two launches on 18~December that stopped before training began;
+  \item two \Scorer\ runs to 1.5M decisions (seeds 42 and 43), which have checkpoint evaluations but no final evaluation. We cite them only for the plateau;
+  \item our first agent's 150k-decision training record, which included some self-play.
+\end{itemize}
+One checkpoint evaluation is missing (\Scorer, seed 45, 700k decisions) and is left out of that seed's averages. The two 1.5M runs also lack one each. Untrained networks were evaluated for seeds 42--44 only. Checkpoint evaluations always use the first 100 of the 500 pairings, which are slightly easier than the full set, so compare them only with each other.
 
 \section{Additional results}
 \label{app:extra}
 
-\begin{table}[h]
-  \caption{Final greedy win rate (\%) of every seed, the pooled sampled-mode win rate, and the second-half slope of the checkpoint curve (points per 100k decisions).}
+\begin{table}[!htbp]
+  \caption{Final greedy win rate (\%) of every seed, the pooled win rate when sampling, and the second-half slope of the checkpoint curve (points per 100k decisions).}
   \label{tab:perseed}
   \centering\footnotesize
-  \input{generated/tab_per_seed}
+  \resizebox{\linewidth}{!}{\input{generated/tab_per_seed}}
 \end{table}
 
-\begin{table}[h]
-  \caption{All comparisons: the difference in final greedy win rate (points), 95\% intervals from the hierarchical bootstrap (seeds and team pairings) and from a team-pairing-only bootstrap (seeds fixed), an exact one-sided permutation test on the three seed means (minimum attainable 0.05), and Welch's two-sided $t$-test on the seed means.}
+\begin{table}[!htbp]
+  \caption{All comparisons: difference in final greedy win rate (points), 95\% intervals from the hierarchical bootstrap (seeds and pairings) and from resampling pairings only, the exact one-sided permutation test on seed means (minimum 0.004), and Welch's two-sided $t$-test on seed means. No correction for multiple tests.}
   \label{tab:stats}
   \centering\footnotesize
   \resizebox{\linewidth}{!}{\input{generated/tab_statistics}}
 \end{table}
 
-\begin{figure}[h]
+\begin{table}[!htbp]
+  \caption{Move-order test: greedy win rate (\%) on the same 500 pairings with the original moves and with every one of our Pok\'emon's moves in a different slot. Seeds \numMoveSeedsRange, after $10^6$ decisions unless stated. Intervals resample seeds and pairings.}
+  \label{tab:moveorder}
+  \centering\footnotesize
+  \resizebox{\linewidth}{!}{\input{generated/tab_move_order}}
+\end{table}
+
+\begin{table}[!htbp]
+  \caption{RQ3: win rate (\%) against the held-out heuristic bot minus win rate against typebot. The scripted agents never train, so their gaps show how much the two opponents differ in difficulty for a given style of play. The last three rows use 2{,}000 battles, as in Table~\ref{tab:results}.}
+  \label{tab:gen}
+  \centering\footnotesize
+  \input{generated/tab_generalisation}
+\end{table}
+
+\begin{table}[!htbp]
+  \caption{Agent minus the feature-greedy rule (points, 95\% hierarchical bootstrap intervals). \emph{Final policy}: the comparison fixed in advance, against the rule's win rate over 2{,}000 battles (four sets of pairings). \emph{Late average}: checkpoints after 500k against the rule on the same 100 pairings, which gives wide intervals. With the simpler $t$-interval of the original analysis, the main gaps are $+11.7$ $[8.0, 15.3]$ for \ScorerTB\ and $+8.1$ $[3.3, 12.8]$ for \Scorer. On the same pairings against the heuristic bot, \ScorerTB\ beats the rule in all five seeds (McNemar, $p\le0.001$ each) and \Scorer\ in four of five (seed 42: $p=0.22$).}
+  \label{tab:control}
+  \centering\footnotesize
+  \resizebox{\linewidth}{!}{\input{generated/tab_control}}
+\end{table}
+
+\begin{table}[!htbp]
+  \caption{Behaviour of the final greedy policies and scripted players, pooled over seeds and both opponents. Slot~0: how often that move was chosen when legal. Voluntary switches: per decision, not counting the switch that follows U-turn or Volt Switch. Leaves bad matchup: how often a player switched when the opponent's types were super-effective against its Pok\'emon and its own types were not super-effective back. Non-damaging moves (healing, status, set-up and Protect) and healing moves: share of all moves used. These are descriptions, not tested differences: by seed, non-damaging moves range over \numStatusRangeFlat\% for \Flat\ and \numStatusRangeScorer\% for \Scorer.}
+  \label{tab:behaviour}
+  \centering\footnotesize
+  \resizebox{\linewidth}{!}{\input{generated/tab_behaviour_all}}
+\end{table}
+
+\begin{figure}[!htbp]
   \centering
   \includegraphics[width=\linewidth]{figures/fig_dynamics.pdf}
-  \caption{Training dynamics (mean of three seeds): (a) training win rate against typebot in 50k-decision windows, (b) critic explained variance, (c) policy entropy. The flat heads train identically with or without a separate critic, and better value fitting (\Flat) does not give a better policy.}
+  \caption{Training dynamics (mean of five seeds): (a) training win rate against typebot in 50k-decision windows, (b) critic explained variance, (c) policy entropy. Explained variance is measured on each policy's own returns, so it does not rank the critics.}
   \label{fig:dynamics}
 \end{figure}
 
-\begin{figure}[h]
+\begin{figure}[!htbp]
   \centering
   \includegraphics[width=\linewidth]{figures/fig_difficulty.pdf}
-  \caption{Final greedy win rate by team-pairing difficulty, where difficulty is the number of the five scripted agents (random, first-move, maxpower, typebot, heuristic) that won the pairing: hard = 0--1, medium = 2--3, easy = 4--5. The scorer's gain over the flat heads is largest on contested (medium) pairings.}
+  \caption{Final greedy win rate by difficulty of the team pairing, measured by how many of the five scripted agents won it: hard 0--1, medium 2--3, easy 4--5.}
   \label{fig:difficulty}
 \end{figure}
 
-\begin{figure}[h]
+\begin{figure}[!htbp]
   \centering
   \includegraphics[width=\linewidth]{figures/fig_training_opponents.pdf}
-  \caption{Training win rate against each curriculum opponent (50k-decision windows, mean of three seeds). The scorer leads against every opponent from the start, including the random agent, which points to more efficient learning rather than exploitation of one opponent.}
+  \caption{Training win rate against each curriculum opponent (50k-decision windows, mean of five seeds). \ScorerTB\ trains only against typebot.}
   \label{fig:trainopp}
 \end{figure}
 
-\section{Reproducing the experiments}
+\clearpage
+\section{Follow-up studies and reproduction}
 \label{app:repro}
-All code is in the submitted archive; the \texttt{README.md} gives full instructions. In outline:
-\begin{enumerate}
-  \item Install Python 3.12 dependencies and the bundled Showdown server (Node 22), then register the 3v3 format.
-  \item Train one condition, e.g.\ \texttt{python experiments/run\_scale.py --architecture slot --seeds 42 43 44 --full-eval-seeds 42 43 44 --total-decisions 1000000 --checkpoint-decisions 25000 --servers 4 --launch-showdown --output runs/experiments/slot\_<date>}. Use \texttt{--architecture shared}/\texttt{separate}, or \texttt{--opponent typebot}, for the other conditions. \texttt{experiments/launch\_report\_runs.sh} starts all conditions in detached sessions.
-  \item Evaluate the scripted and untrained baselines with \texttt{python experiments/run\_baselines.py}.
-  \item Regenerate every number, table and figure in this report with \texttt{python report/make\_report\_assets.py}, then compile \texttt{report/main.tex}.
+
+\textbf{Rules fixed in advance.} For six studies we wrote down how to read each outcome before seeing results. The rules are in \texttt{reports/feature\_greedy\_preregistration.md} and \texttt{reports/ablation\_exploiter\_preregistration.md}. Later changes are listed there and in \texttt{reports/feature\_greedy\_results.md}, and \texttt{reports/ablation\_exploiter\_history.txt} is the dated commit log of the second.
+\begin{table}[!htbp]
+  \caption{Outcome rules, each fixed before the runs it judges, and what happened.}
+  \label{tab:rules}
+  \centering\footnotesize
+  \begin{tabular}{@{}p{0.17\linewidth}p{0.47\linewidth}p{0.29\linewidth}@{}}
+    \toprule
+    Study & Rule & Result \\
+    \midrule
+    Feature-greedy & Lead over the rule against the heuristic bot: $\ge10$ points substantial, 3--10 modest, within 3 or interval containing 0: the features carry most of the performance & \ScorerTB\ \numFgPoolScorerTBH: substantial. \Scorer\ \numFgPoolScorerH: modest \\
+    \addlinespace
+    \Untied & Share of the early \Scorer$-$\FlatCritic\ gap that \Untied\ keeps: $\ge75\%$ the direct path explains it, 25--75\% both matter, $\le25\%$ sharing explains it & \numUntiedShare\% \numUntiedShareCi: both matter \\
+    \addlinespace
+    \Untied, move order & Mean fall of 5 points or more: its scorers have specialised to slots & \numUntiedMoveTB\ and \numUntiedMoveH: specialised \\
+    \addlinespace
+    \Deep\ (added after reading \Untied) & \Deep$-$\FlatCritic\ of 3 points or more with an interval above zero: depth explains that part, and the direct path only gets \Untied$-$\Deep. Otherwise depth does not explain the gain & \numDepthGain\ \numDepthGainCi: depth does not explain it \\
+    \addlinespace
+    Exploiter & Mean win rate $\le50\%$: no exploitation found at this budget; up to the reference (\numExploitRef\%): exploitable, but less than typebot & \numExploit\%: none found \\
+    \addlinespace
+    Low-noise & First rule (seeds 42--44): a gain of 3 points or more supports noisy updates as a cause of the plateau. Second rule, set after seeing those seeds: the gain must also exceed that of a control run by 3 points, with an interval above zero & First: \numLowNoiseFirst, met. Second: \numLowNoiseNet\ \numLowNoiseNetCi\ over five seeds, not met, so we make no claim \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\textbf{Details of the follow-up studies.} They ran on a different machine from the main study, so we checked that it gives the same results: \Scorer\ retrained there with seeds 42--43 averages \numMachineNew\% over the first four checkpoints, against \numMachineOld\% for the original five seeds. That average hides one sudden drop: seed 43 rose to 67\% at 75k and then fell to 40\% at 100k, further than any checkpoint of the original \Scorer\ runs after 75k (lowest 49\%). Budgets were cut before any run started. The first launch was discarded unread because of a checkpointing bug, and one \Untied\ seed and one exploiter were interrupted and restarted from zero, also unread. The low-noise gains of \numLowNoise\ and \numControl\ points are measured from the mean of two evaluations of the starting policies. We resample seeds and pairings for the interval on the share kept. An exploiter battle that reaches 120 turns is a stalemate and counts as half a win for each side.
+
+\begin{table}[!htbp]
+  \caption{Exploiters trained for 150k decisions against one frozen, greedy \ScorerTB\ policy each (500 greedy battles; a stalemate counts as half). The victim playing itself gives the baseline for the exploiter's seat: \numMirror\% on average, so \numExploit\% is close to parity. The last column is the exploiter's own win rate against typebot, which it never met. For comparison, \ScorerTB\ wins \numExploitRef\% against typebot at 150k.}
+  \label{tab:exploiter}
+  \centering\footnotesize
+  \input{generated/tab_exploiter}
+\end{table}
+
+\textbf{Reproduction.} All code is in the submitted archive, and \texttt{README.md} gives full instructions. In outline:
+\begin{enumerate}\raggedright
+  \item Install the Python 3.12 dependencies and the bundled Showdown server (Node 22), and register the 3v3 format.
+  \item Train a condition with \texttt{experiments/run\_scale.py}, using \texttt{-{}-architecture shared}, \texttt{separate} or \texttt{slot} for \Flat, \FlatCritic\ and \Scorer, and adding \texttt{-{}-opponent typebot} for \ScorerTB. Set \texttt{-{}-seeds 42 43 44 45 46 -{}-total-decisions 1000000 -{}-checkpoint-decisions 25000}.
+  \item Evaluate the scripted and untrained baselines with \texttt{experiments/run\_baselines.py}, and run the move-order test with \texttt{experiments/run\_move\_order\_test.py}.
+  \item Run the feature-greedy control (\texttt{pokemon\_3v3\_pool\_ppo/feature\_greedy.py}) with \texttt{experiments/evaluate.py -{}-opponents typebot heuristic -{}-modes fg\_attack fg\_switch typebot heuristic -{}-battles 500 -{}-seed 2027}, then with seeds 2028, 2029 and 2030, and analyse it with \texttt{experiments/feature\_greedy\_analysis.py}.
+  \item Run the \Untied, \Deep, exploiter, machine-check and low-noise studies with \texttt{experiments/run\_followups.py}.
+  \item Rebuild the tables, figures and most quoted numbers with \texttt{report/make\_report\_assets.py} and then \texttt{report/followup\_stats.py}.
 \end{enumerate}
-Each run folder stores its configuration, every checkpoint's evaluation as JSON (including per-battle records), the training metrics and the episode log. The report's numbers can therefore be checked without retraining.
+Each run folder stores its configuration, every evaluation with per-battle records, the training metrics and the episode log, so the results can be checked without retraining.

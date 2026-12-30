@@ -1,0 +1,15 @@
+% Loaded by rl_project_template.tex. Defines the agent names and loads every number
+% quoted in the text. Without it, names and numbers come out blank.
+\usepackage{amsmath}   % \text and \tfrac in the equations
+\usepackage{xcolor}    % red reminders only; remove together with \todo
+\input{generated/numbers}
+\input{generated/followup}
+\newcommand{\Flat}{\textsc{Flat}}
+\newcommand{\FlatCritic}{\textsc{Flat+Critic}}
+\newcommand{\Scorer}{\textsc{Scorer}}
+\newcommand{\ScorerTB}{\textsc{Scorer-TB}}
+\newcommand{\Untied}{\textsc{Untied}}
+\newcommand{\Deep}{\textsc{Deep-Flat}}
+\newcommand{\todo}[1]{\textcolor{red}{[#1]}}
+% Keep a bold lead-in line on the same page as the list it introduces.
+\makeatletter\@beginparpenalty=10000\makeatother

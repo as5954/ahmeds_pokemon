@@ -1,0 +1,19 @@
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+ & \multicolumn{2}{c}{vs typebot (in training)} & \multicolumn{2}{c}{vs heuristic bot (held out)} \\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+Agent & final & late avg. & final & late avg. \\
+\midrule
+\Flat & 47.2 $\pm$ 7.2 & 49.1 & 45.8 $\pm$ 6.7 & 52.2 \\
+\FlatCritic & 49.4 $\pm$ 3.1 & 49.0 & 51.5 $\pm$ 1.6 & 52.3 \\
+\Scorer & 59.3 $\pm$ 0.9 & 59.9 & 60.4 $\pm$ 2.9 & 63.0 \\
+\ScorerTB & 61.5 $\pm$ 0.8 & 61.1 & 64.0 $\pm$ 1.5 & 63.0 \\
+\midrule
+\textit{Feature-greedy rule$^\dagger$} & 48.5 & -- & 52.3 & -- \\
+\textit{Typebot$^\dagger$} & 51.3 & -- & 53.5 & -- \\
+\textit{Heuristic bot$^\dagger$} & 48.8 & -- & 49.9 & -- \\
+\textit{Always first move} & 24.2 & -- & 26.4 & -- \\
+\textit{Highest base power} & 23.4 & -- & 21.4 & -- \\
+\textit{Random} & 9.6 & -- & 9.0 & -- \\
+\bottomrule
+\end{tabular}

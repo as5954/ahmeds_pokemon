@@ -60,11 +60,8 @@ WATCH_INTERVAL_SECONDS = 30
 DEFAULT_STALL_MINUTES = 10
 DEFAULT_STALL_RESTARTS = 3
 DEFAULT_EVAL_TIMEOUT_MINUTES = 180
-<<<<<<< HEAD
-=======
 # A 100-battle checkpoint evaluation normally takes 2-5 minutes.
 DEFAULT_CHECKPOINT_EVAL_TIMEOUT_MINUTES = 30
->>>>>>> Full_logs-with-new-arch
 
 
 class ProcessStalled(RuntimeError):
@@ -151,8 +148,6 @@ class SharedState:
         self._children: set[subprocess.Popen[str]] = set()
         self._children_lock = threading.Lock()
 
-<<<<<<< HEAD
-=======
     def restart_server(self, command: list[str], reason: str) -> None:
         """Before a retry: replace the Showdown server the command was using."""
         port = command_port(command)
@@ -163,7 +158,6 @@ class SharedState:
         except Exception as error:  # a failed restart must not hide the original problem
             print(f"Could not restart the Showdown server on port {port}: {error}", flush=True)
 
->>>>>>> Full_logs-with-new-arch
     def run_logged(
         self,
         command: list[str],
@@ -739,10 +733,7 @@ def run_training(
                 f"{saved_steps:,} decisions [restart {attempt} of {restarts}]",
                 flush=True,
             )
-<<<<<<< HEAD
-=======
             shared.restart_server(command, f"seed {seed} trainer stalled")
->>>>>>> Full_logs-with-new-arch
 
 
 def run_evaluation(
@@ -750,17 +741,11 @@ def run_evaluation(
     shared: SharedState,
     command: list[str],
     log_path: Path,
-<<<<<<< HEAD
-) -> None:
-    """Run an evaluator; if it exceeds the time limit, retry it once."""
-    minutes = getattr(args, "eval_timeout_minutes", DEFAULT_EVAL_TIMEOUT_MINUTES)
-=======
     minutes: float | None = None,
 ) -> None:
     """Run an evaluator; if it exceeds the time limit, retry it once."""
     if minutes is None:
         minutes = getattr(args, "eval_timeout_minutes", DEFAULT_EVAL_TIMEOUT_MINUTES)
->>>>>>> Full_logs-with-new-arch
     watch = {"timeout_seconds": minutes * 60} if minutes > 0 else {}
     try:
         shared.run_logged(command, log_path, **watch)
@@ -768,10 +753,7 @@ def run_evaluation(
         log_path.replace(log_path.with_name(f"{log_path.stem}.timedout.log"))
         print(f"{log_path.parent.name} {log_path.name}: {error}; retrying once",
               flush=True)
-<<<<<<< HEAD
-=======
         shared.restart_server(command, f"{log_path.name} timed out")
->>>>>>> Full_logs-with-new-arch
         shared.run_logged(command, log_path, **watch)
 
 
@@ -1210,8 +1192,6 @@ def run_seed(
     return record["status"] == "completed"
 
 
-<<<<<<< HEAD
-=======
 def failed_seed_details(run_root: Path, seeds: list[int]) -> list[str]:
     """One line per seed whose latest record in experiment_log.jsonl failed."""
     latest: dict[int, dict[str, Any]] = {}
@@ -1252,7 +1232,6 @@ def failed_seed_details(run_root: Path, seeds: list[int]) -> list[str]:
     return details
 
 
->>>>>>> Full_logs-with-new-arch
 def send_notification_email(to_address: str, subject: str, body: str) -> None:
     """Send a plain-text email using SMTP settings from the environment.
 
@@ -1310,12 +1289,8 @@ def end_session(mode: str) -> None:
 def run_experiment(args: argparse.Namespace) -> int:
     """Train every seed and return how many succeeded."""
     shared = SharedState(args.showdown_ports)
-<<<<<<< HEAD
-    with showdown_servers(args.showdown_ports, args.launch_showdown, args.output):
-=======
     with showdown_servers(args.showdown_ports, args.launch_showdown, args.output) as servers:
         shared.servers = servers
->>>>>>> Full_logs-with-new-arch
         seed_pool = ThreadPoolExecutor(
             max_workers=len(args.seeds), thread_name_prefix="seed"
         )
@@ -1363,7 +1338,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--architecture",
-        choices=("slot", "separate", "shared"),
+        choices=("slot", "separate", "shared", "untied", "deepflat"),
         default="slot",
         help="'shared' reproduces the original network (needed to resume older runs).",
     )
@@ -1453,9 +1428,6 @@ def main() -> None:
         "--eval-timeout-minutes",
         type=float,
         default=DEFAULT_EVAL_TIMEOUT_MINUTES,
-<<<<<<< HEAD
-        help="Stop and retry once an evaluation running this long (0 disables).",
-=======
         help="Stop and retry once a final evaluation running this long (0 disables).",
     )
     parser.add_argument(
@@ -1466,7 +1438,6 @@ def main() -> None:
             "Stop and retry once a checkpoint evaluation running this long; if "
             "the retry also runs this long, that checkpoint is skipped (0 disables)."
         ),
->>>>>>> Full_logs-with-new-arch
     )
     parser.add_argument(
         "--notify-email",
@@ -1514,16 +1485,12 @@ def main() -> None:
         parser.error("--max-concurrent-battles must be positive")
     if args.servers < 1:
         parser.error("--servers must be positive")
-<<<<<<< HEAD
-    if args.stall_minutes < 0 or args.stall_restarts < 0 or args.eval_timeout_minutes < 0:
-=======
     if (
         args.stall_minutes < 0
         or args.stall_restarts < 0
         or args.eval_timeout_minutes < 0
         or args.checkpoint_eval_timeout_minutes < 0
     ):
->>>>>>> Full_logs-with-new-arch
         parser.error("--stall-minutes, --stall-restarts and --eval-timeout-minutes "
                      "cannot be negative")
     if not 1 <= args.base_port <= 65535 - args.servers + 1:
@@ -1556,24 +1523,17 @@ def main() -> None:
     interrupted = False
     try:
         succeeded = run_experiment(args)
-<<<<<<< HEAD
-        status = "OK" if succeeded == len(args.seeds) else "PARTIAL"
-=======
         if succeeded == len(args.seeds):
             status = "OK"
         else:
             status = "PARTIAL" if succeeded else "FAILED"
->>>>>>> Full_logs-with-new-arch
         summary = (
             f"Completed {succeeded}/{len(args.seeds)} seeds; "
             f"log: {args.output / 'experiment_log.jsonl'}"
         )
-<<<<<<< HEAD
-=======
         failures = failed_seed_details(args.output, args.seeds)
         if failures:
             summary += "\n\n" + "\n".join(failures)
->>>>>>> Full_logs-with-new-arch
         print(summary, flush=True)
     except KeyboardInterrupt:
         interrupted = True

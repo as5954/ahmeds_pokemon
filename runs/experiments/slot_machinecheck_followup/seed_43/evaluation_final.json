@@ -1,0 +1,97 @@
+{
+  "weights": "/home/claude/exp/runs/experiments/slot_machinecheck_followup/seed_43/policy.pt",
+  "seed": 2027,
+  "opponent_rng_seed": 11400714819323198462,
+  "seeds": {
+    "team_selection": 2027,
+    "sampled_action_base": 2027,
+    "python_opponent_rng": 11400714819323198462,
+    "showdown_rng_controlled": false
+  },
+  "opponents": [
+    "typebot",
+    "heuristic"
+  ],
+  "max_concurrent_battles": 10,
+  "move_order_shuffle": null,
+  "results": {
+    "typebot": [
+      {
+        "mode": "greedy",
+        "battles": 500,
+        "wins": 189,
+        "ties": 0,
+        "win_rate": 0.378,
+        "wilson_95": [
+          0.3365807935394356,
+          0.42127954553318325
+        ],
+        "decisions_per_battle": 16.132,
+        "wait_steps": 735,
+        "cap_forfeits": 1,
+        "status_setup_move_counts": {
+          "protect": 190,
+          "roost": 31,
+          "spore": 31,
+          "swordsdance": 170,
+          "synthesis": 302,
+          "thunderwave": 26,
+          "willowisp": 163
+        },
+        "concurrent_battles": 10,
+        "elapsed_seconds": 45.98
+      }
+    ],
+    "heuristic": [
+      {
+        "mode": "greedy",
+        "battles": 500,
+        "wins": 186,
+        "ties": 0,
+        "win_rate": 0.372,
+        "wilson_95": [
+          0.3307607484885237,
+          0.4151910826696337
+        ],
+        "decisions_per_battle": 15.09,
+        "wait_steps": 770,
+        "cap_forfeits": 0,
+        "status_setup_move_counts": {
+          "protect": 191,
+          "roost": 31,
+          "spore": 25,
+          "swordsdance": 187,
+          "synthesis": 352,
+          "thunderwave": 22,
+          "willowisp": 188
+        },
+        "concurrent_battles": 10,
+        "elapsed_seconds": 54.94
+      }
+    ]
+  },
+  "battle_records": {
+    "schema_version": 1,
+    "path": "/home/claude/exp/runs/experiments/slot_machinecheck_followup/seed_43/evaluation_final.battles.jsonl",
+    "records": 1000,
+    "team_pair_id_format": "<seed>:<zero-padded-pair-index>"
+  },
+  "provenance": {
+    "project_commit": "a01e5bd90a3b210ca19789e683c3272f27145fb7",
+    "project_working_tree_dirty": true,
+    "showdown_commit": null,
+    "evaluation_fingerprint": "ee6567622e6f022f03e9f865a875e2231635b2f454a65895d39087165006313c",
+    "poke_env": "0.16.1"
+  },
+  "first_move_baselines": {
+    "cache": "/home/claude/exp/runs/experiments/slot_machinecheck_followup/seed_43/agent_mode_baselines.json",
+    "computed": [],
+    "reused": []
+  },
+  "scripted_agent_baselines": {
+    "computed": [],
+    "reused": []
+  },
+  "note": "Team selection is seeded and matched across modes. Python opponent randomness is reseeded identically for each mode; concurrent battle scheduling can affect its draw order. Showdown battle randomness is not guaranteed to be controlled by this seed.",
+  "feature_greedy_tera_legal_turns": {}
+}

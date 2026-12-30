@@ -17,10 +17,7 @@ from experiments.metrics import wilson_interval
 from experiments.run_scale import (
     PortPool,
     ProcessStalled,
-<<<<<<< HEAD
-=======
     failed_seed_details,
->>>>>>> Full_logs-with-new-arch
     SharedState,
     checkpoint_from_evaluation,
     checkpoint_targets,
@@ -621,8 +618,6 @@ class CheckpointProvenanceTests(unittest.TestCase):
         self.assertNotIn("--time-limit-seconds", command)
 
 
-<<<<<<< HEAD
-=======
 class ResultsCsvTests(unittest.TestCase):
     @staticmethod
     def write_evaluation(path: Path, weights: str, wins: int, battles: int,
@@ -702,7 +697,6 @@ class ResultsCsvTests(unittest.TestCase):
         self.assertEqual(contents, "seed,stage\n42,final\n")
 
 
->>>>>>> Full_logs-with-new-arch
 class WatchdogTests(unittest.TestCase):
     IDLE_CHILD = [sys.executable, "-c", "import time; time.sleep(60)"]
 

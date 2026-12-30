@@ -1,9 +1,13 @@
 \section*{Generative AI Use Declaration}
+\todo{Draft: the group must check that every line is true and complete before submitting.}
 
-
-Our group used generative AI tools. Specifically, we used Anthropic's Claude (through the Claude Code coding assistant) as follows:
+We used Anthropic's Claude (the Claude app and Claude Code) throughout the project:
 \begin{itemize}
-  \item \textbf{Debugging and operations.} Claude helped diagnose cluster problems (hung websocket connections, evaluation time-outs, port conflicts) and explained tooling.
-  \item \textbf{Experimental design.} Claude critiqued our research questions against the specification and our results, and proposed the \FlatCritic\ ablation, the typebot-only condition, the scripted baselines and the hierarchical bootstrap. We decided which to run.
+  \item \textbf{Code.} \todo{Confirm the extent:} writing and modifying experiment, evaluation, baseline and analysis scripts, tests and documentation. \todo{State who wrote \texttt{ppo.py}, \texttt{features.py} and \texttt{opponents.py}, and how much AI help each had.}
+  \item \textbf{Experiments run by Claude.} Claude proposed, coded and ran the \Untied\ and \Deep\ ablations, the exploiter, the low-noise continuation with its control, a two-seed \Scorer\ machine check, and the move-order test for seeds 45--46 on its own cloud machine, using our trainer, evaluator and saved policies. It also wrote the feature-greedy rule and its analysis \todo{confirm}. We ran all other training. \todo{Say whether you have rerun any of Claude's experiments.}
+  \item \textbf{Debugging and operations.} Diagnosing cluster problems, such as hung connections, time-outs and port conflicts.
+  \item \textbf{Experimental design.} Critiquing our research questions, and proposing the \FlatCritic\ and typebot-only conditions, the scripted baselines, the bootstrap and the move-order test. \todo{Confirm.}
+  \item \textbf{Report.} Drafting and revising the text, tables and figures. Separate Claude agents marked drafts against the specification and checked claims against the code and logs, and the text was revised in response.
 \end{itemize}
-Every number in the report is computed by a script directly from the saved run files (\texttt{report/generated/numbers.tex}). Nothing was typed in from an AI's output. We checked the results, references and explanations ourselves and take responsibility for all of the content. \textit{[Per-member use, if different, e.g.\ ``Member X also used ChatGPT to \ldots''.]}
+\todo{Per member: who used which tools, and for what.}
+Most numbers in the report are inserted by script from saved logs. \todo{Keep only if true: We checked the results, references and explanations ourselves, understand them, and take responsibility for all of the content.}

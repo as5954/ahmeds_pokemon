@@ -1,6 +1,3 @@
-<<<<<<< HEAD
-steps,train_battles,train_decisions_per_second,vs_random,vs_maxpower,vs_typebot,typebot_switches_per_battle,typebot_bad_matchup_switch_rate,typebot_turns_per_battle,typebot_cap_forfeits,wait_steps,snapshots,train_random,train_maxpower,train_typebot,train_historical,ppo_policy_loss,ppo_value_loss,ppo_entropy,ppo_approx_kl,ppo_clip_fraction,ppo_explained_variance
-=======
 seed,stage,decisions,training_seconds,opponent,mode,battles,wins,ties,win_rate,wilson_low,wilson_high,evaluation
 42,checkpoint,25000,921.2,typebot,greedy,100,20,0,0.2,0.1333669333310325,0.2888291655931589,evaluation_000025000decisions.json
 42,checkpoint,25000,921.2,typebot,sampled,100,20,0,0.2,0.1333669333310325,0.2888291655931589,evaluation_000025000decisions.json
@@ -168,4 +165,3 @@ seed,stage,decisions,training_seconds,opponent,mode,battles,wins,ties,win_rate,w
 42,final,1000000,41594.9,heuristic,greedy,500,242,0,0.484,0.4404854432314528,0.527758535663317,evaluation_final.json
 42,final,1000000,41594.9,heuristic,sampled,500,235,0,0.47,0.4266480518519465,0.5138094085757468,evaluation_final.json
 42,final,1000000,41594.9,heuristic,first_move,500,128,0,0.256,0.21970770819171886,0.2960129699535187,evaluation_final.json
->>>>>>> Full_logs-with-new-arch

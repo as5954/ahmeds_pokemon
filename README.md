@@ -123,8 +123,9 @@ restored.
 
 ## Reproducing the report
 
-The report (`report/main.tex`) compares four conditions, each trained with
-seeds 42, 43 and 44 for 1,000,000 decisions:
+The report (`report/rl_project_template.tex`) compares four conditions, each
+trained with seeds 42-46 for 1,000,000 decisions (seeds 45 and 46 were added
+after the first three had been analysed):
 
 | Condition in the report | `run_scale.py` settings |
 | --- | --- |
@@ -133,12 +134,12 @@ seeds 42, 43 and 44 for 1,000,000 decisions:
 | Scorer | `--architecture slot` |
 | Scorer-TB | `--architecture slot --opponent typebot` |
 
-1. **Train** (about 13 hours per condition on CPU, seeds in parallel). For
+1. **Train** (12-17 hours per run on our cluster's CPUs, seeds in parallel). For
    example, for Scorer:
 
    ```bash
    python experiments/run_scale.py --architecture slot \
-     --seeds 42 43 44 --full-eval-seeds 42 43 44 \
+     --seeds 42 43 44 45 46 --full-eval-seeds 42 43 44 45 46 \
      --total-decisions 1000000 --checkpoint-decisions 25000 \
      --servers 4 --max-concurrent-battles 4 --launch-showdown \
      --output runs/experiments/slot_$(date +%Y%m%d_%H%M%S)
@@ -152,13 +153,23 @@ seeds 42, 43 and 44 for 1,000,000 decisions:
 2. **Baselines.** `python experiments/run_baselines.py --launch-showdown`
    evaluates the random, always-first-move, maxpower, typebot and heuristic
    agents and the untrained networks on the same pairings.
-3. **Numbers, tables and figures.** `python report/make_report_assets.py`
-   recomputes every number quoted in the report (`report/generated/`) and
+3. **Feature-greedy control.** `experiments/evaluate.py --modes fg_attack
+   fg_switch typebot heuristic --battles 500 --seed 2027` (also 2028, 2029 and
+   2030). Rules fixed first: `reports/feature_greedy_preregistration.md`.
+4. **Move-order test.** `python experiments/run_move_order_test.py
+   --launch-showdown --servers 4`.
+5. **Follow-up studies** (untied and depth-matched ablations, exploiter, low-noise
+   continuation and its control, machine check; about 7 hours on two cores). Start one Showdown server per
+   port, each from its own copy of `pokemon-showdown/`, then run
+   `python experiments/run_followups.py --ports 8900 8901`. Rules fixed first:
+   `reports/ablation_exploiter_preregistration.md`.
+6. **Numbers, tables and figures.** `python report/make_report_assets.py`, then
+   `python report/followup_stats.py`. The first recomputes every number quoted in the report (`report/generated/`) and
    every figure (`report/figures/`) from the run folders. It needs numpy,
    scipy and matplotlib. Edit the `RUNS` dictionary at its top if your run
    folders have other names. `python experiments/report_analysis.py` writes a
    longer Markdown summary to `reports/analysis/`.
-4. **Agent video.** `python experiments/record_replays.py --policy
+7. **Agent video.** `python experiments/record_replays.py --policy
    before=runs/experiments/baselines/untrained/slot_seed42.pt --policy
    after=<run>/seed_42/policy.pt --opponent typebot --battles 6` saves
    Showdown replays of both policies on identical teams. Open them in a

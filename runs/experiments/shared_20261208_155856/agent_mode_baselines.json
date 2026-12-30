@@ -40928,8 +40928,6 @@
           }
         ]
       }
-<<<<<<< HEAD
-=======
     },
     "{\"evaluation_fingerprint\": \"681cb0c4da52d48a458a701c2c948030cde9bfe2de3ae23126cc006cb594c5a7\", \"games\": 500, \"max_concurrent_battles\": 4, \"opponent_rng_seed\": 11400714819323198462, \"poke_env\": \"0.16.1\", \"project_commit\": null, \"seed\": 2027, \"showdown_commit\": null}": {
       "config": {
@@ -123767,7 +123765,6 @@
           }
         ]
       }
->>>>>>> Full_logs-with-new-arch
     }
   }
 }
