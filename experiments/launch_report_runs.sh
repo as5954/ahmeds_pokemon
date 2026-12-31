@@ -9,6 +9,7 @@
 #     bash experiments/launch_report_runs.sh untied1m       # Untied to 1M decisions, seeds 42-46
 #     bash experiments/launch_report_runs.sh untied1m_resume       # continue it after a stop
 #     bash experiments/launch_report_runs.sh move_order_untied1m   # its move-order test, after training
+#     bash experiments/launch_report_runs.sh untied2m       # continue Untied to 2M in a copy (also resumes it)
 #     bash experiments/launch_report_runs.sh all            # everything above at once
 #     bash experiments/launch_report_runs.sh separate slot_typebot   # any list of groups
 #     DRY_RUN=1 bash experiments/launch_report_runs.sh all  # show what would start
@@ -29,7 +30,8 @@
 # Settings (environment variables): NOTIFY_EMAIL, SMTP_ENV_FILE (~/.smtp_env),
 # NICE (0), SHARED_RUN, SEPARATE_RUN, SLOT_RUN, TYPEBOT_RUN (the existing run folders
 # that extra seeds are added to), UNTIED_RUN (the untied1m folder to resume or test;
-# default: the newest runs/experiments/untied1m_*).
+# default: the newest runs/experiments/untied1m_*), UNTIED2M_RUN (the copy untied2m
+# trains in; default: runs/experiments/untied2m_<same timestamp as UNTIED_RUN>).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -43,6 +45,7 @@ SEPARATE_RUN="${SEPARATE_RUN:-runs/experiments/separate_20261218_144646}"
 TYPEBOT_RUN="${TYPEBOT_RUN:-runs/experiments/slot_typebot_20261218_144651}"
 EXTRA="--seeds 45 46 --full-eval-seeds 45 46"
 UNTIED_RUN="${UNTIED_RUN:-$(ls -d runs/experiments/untied1m_2* 2>/dev/null | sort | tail -1 || true)}"
+UNTIED2M_RUN="${UNTIED2M_RUN:-${UNTIED_RUN:+runs/experiments/untied2m_${UNTIED_RUN##*untied1m_}}}"
 LAUNCH_DIR="runs/experiments/launch"
 TRAIN="--total-decisions 1000000 --checkpoint-decisions 25000 --max-concurrent-battles 4"
 FINISH="--notify-email $EMAIL --on-finish kill-session"
@@ -59,7 +62,7 @@ for group in "$@"; do
         all) sessions+=(baselines separate slot_typebot shared44 slot44 v1) ;;
         seed44) sessions+=(shared44 slot44) ;;
         extra_seeds) sessions+=(shared4546 separate4546 slot4546 typebot4546) ;;
-        untied1m|untied1m_resume|move_order_untied1m) sessions+=("$group") ;;
+        untied1m|untied1m_resume|move_order_untied1m|untied2m) sessions+=("$group") ;;
         baselines|separate|slot_typebot|shared44|slot44|v1|move_order|shared4546|separate4546|slot4546|typebot4546) sessions+=("$group") ;;
         *) echo "Unknown group: $group" >&2; usage ;;
     esac
@@ -87,6 +90,7 @@ command_for() {
         untied1m) echo "RUN_NAME=untied1m NICE=$NICE bash experiments/cluster_run.sh --architecture untied --seeds 42 43 44 45 46 --full-eval-seeds 42 43 44 45 46 $TRAIN --servers 8 --base-port 9400 $FINISH" ;;
         untied1m_resume) echo "NICE=$NICE bash experiments/cluster_run.sh --architecture untied --seeds 42 43 44 45 46 --full-eval-seeds 42 43 44 45 46 $TRAIN --servers 8 --base-port 9400 --output $UNTIED_RUN --resume $FINISH" ;;
         move_order_untied1m) echo "nice -n $NICE python -u experiments/run_move_order_test.py --launch-showdown --servers 4 --base-port 8900 --run untied1m=$UNTIED_RUN --output runs/experiments/move_order_untied1m" ;;
+        untied2m) echo "{ [ -d $UNTIED2M_RUN ] || { echo 'Copying $UNTIED_RUN to $UNTIED2M_RUN'; cp -a $UNTIED_RUN $UNTIED2M_RUN; }; } && NICE=$NICE bash experiments/cluster_run.sh --architecture untied --seeds 42 43 44 45 46 --full-eval-seeds 42 43 44 45 46 --total-decisions 2000000 --checkpoint-decisions 25000 --max-concurrent-battles 4 --servers 8 --base-port 9400 --output $UNTIED2M_RUN --resume $FINISH" ;;
         v1) echo "RUN_NAME=v1 NICE=$NICE bash experiments/cluster_run.sh --architecture shared --reward legacy --legacy-features --seeds 42 43 --full-eval-seeds 42 43 $TRAIN --servers 4 --base-port 8800 $FINISH" ;;
     esac
 }
@@ -112,7 +116,7 @@ for session in "${sessions[@]}"; do
                 echo "(Only if that folder is a failed start with no training: NEW_UNTIED_RUN=1.)" >&2
                 problems=1
             fi ;;
-        untied1m_resume|move_order_untied1m)
+        untied1m_resume|move_order_untied1m|untied2m)
             [ -n "$UNTIED_RUN" ] && [ -d "$UNTIED_RUN" ] || { echo "No runs/experiments/untied1m_* folder found (set UNTIED_RUN)." >&2; problems=1; } ;;
     esac
 done

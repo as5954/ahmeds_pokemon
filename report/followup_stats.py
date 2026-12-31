@@ -329,6 +329,7 @@ def main() -> None:
         num["LowNoiseSeedsWord"] = {3: "three", 4: "four", 5: "five"}[len(done)]
 
     untied_full(num, out, gen, figs, late)
+    untied_2m(num, out, gen, figs, late)
     main_table(gen, late, control)
     move_order_table(gen, num, out)
     # the rule's own typebot-heuristic gap, beside the learners' gaps
@@ -528,6 +529,112 @@ def fig_untied_full(plt, folder: Path, run: Path, seeds) -> None:
     ax.legend(frameon=False, loc="lower right")
     fig.tight_layout(pad=0.2)
     m.save(fig, folder, "fig_untied_full")
+
+
+# ---- Untied continued to 2M decisions (exploratory; rule in reports/untied_2m_plan.md) --------
+EXT_STEPS = range(1_525_000, 2_000_001, 25_000)
+CATCH_UP = 0.02  # within 2 points, with an interval that includes 0: "caught up"
+
+
+def finished_at(folder: Path, seed: int, decisions: int) -> bool:
+    """True if the seed's latest experiment_log record is a completed run at >= decisions."""
+    log = folder / "experiment_log.jsonl"
+    if not log.exists():
+        return False
+    last = None
+    for line in log.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            r = json.loads(line)
+            if r.get("seed") == seed:
+                last = r
+    return bool(last and last.get("status") == "completed" and (last.get("decisions") or 0) >= decisions)
+
+
+def untied_2m(num, out: dict, gen: Path, figs: Path, late: dict, folder: Path | None = None) -> None:
+    """Is Untied still behind Scorer after 2M decisions?
+
+    Untied: mean over its checkpoints from 1.525M to 2M decisions (both opponents).
+    Scorer: its late average after 500k at 1M. Scorer was not trained past 1M; its
+    curve is flat from about 150k (slope about -0.1 points per 100k after 500k), so
+    its 1M plateau stands in for its level at 2M. That assumption is stated in the
+    report. The final 2M Untied policy (500 battles) is compared with Scorer's
+    final 1M policy beside it.
+    """
+    folder = folder or latest_run("untied2m")
+    if folder is None:
+        print("untied at 2M: no runs/experiments/untied2m_* folder yet, skipped")
+        return
+    ready = [s for s in SEEDS if finished_at(folder, s, 2_000_000)]
+    if len(ready) < 3:
+        print(f"untied at 2M: {len(ready)} seeds finished at 2M in {folder.name}, skipped")
+        return
+    ext = {o: np.array([checkpoint_cube(folder / f"seed_{s}", EXT_STEPS, o).mean(0) for s in ready]) for o in OPP}
+    untied = (ext["typebot"] + ext["heuristic"]) / 2
+    scorer = (late["slot", "typebot"] + late["slot", "heuristic"]) / 2
+    gap, (lo, hi) = scorer.mean() - untied.mean(), m.hierarchical_bootstrap(scorer, untied, rng)
+    if lo <= 0 <= hi and abs(gap) <= CATCH_UP:
+        verdict = "caught up"
+    elif lo > 0:
+        verdict = "still behind"
+    elif hi < 0:
+        verdict = "ahead"
+    else:
+        verdict = "inconclusive"
+    # slope over the last 500k: is Untied still improving at 2M?
+    steps = list(EXT_STEPS)
+    slopes = []
+    for s in ready:
+        ys = [np.mean([wins(folder / f"seed_{s}/evaluation_{st:09d}decisions.battles.jsonl", o, n=100).mean() for o in OPP])
+              for st in steps if (folder / f"seed_{s}/evaluation_{st:09d}decisions.battles.jsonl").exists()]
+        xs = [st / 1e5 for st in steps if (folder / f"seed_{s}/evaluation_{st:09d}decisions.battles.jsonl").exists()]
+        slopes.append(float(np.polyfit(xs, ys, 1)[0]))
+    fin = {o: np.array([wins(folder / f"seed_{s}/evaluation_final.battles.jsonl", o) for s in ready]) for o in OPP}
+    ufin = (fin["typebot"] + fin["heuristic"]) / 2
+    sfin = (final("slot", "typebot") + final("slot", "heuristic")) / 2
+    fgap, (flo, fhi) = sfin.mean() - ufin.mean(), m.hierarchical_bootstrap(sfin, ufin, rng)
+    out["untied_2m"] = {"folder": str(folder), "seeds": ready, "late": float(untied.mean()),
+                        "late_per_seed": untied.mean(1).tolist(), "gap": [float(gap), lo, hi], "verdict": verdict,
+                        "slope_per_100k": slopes, "final": float(ufin.mean()), "final_gap": [float(fgap), flo, fhi]}
+    num["UntiedTwoSeedsWord"] = {3: "three", 4: "four", 5: "five"}[len(ready)]
+    num["UntiedTwoLate"] = m.p100(untied.mean())
+    for o in OPP:
+        num[f"UntiedTwoLate{m.OPP_MACRO[o]}"] = m.p100(ext[o].mean())
+        num[f"UntiedTwoFinal{m.OPP_MACRO[o]}"] = m.p100(fin[o].mean())
+    num["UntiedTwoGap"], num["UntiedTwoGapCi"] = m.signed(gap), span(lo, hi)
+    num["UntiedTwoFinal"] = m.p100(ufin.mean())
+    num["UntiedTwoFinalGap"], num["UntiedTwoFinalGapCi"] = m.signed(fgap), span(flo, fhi)
+    num["UntiedTwoSlope"] = f"{100 * np.mean(slopes):+.1f}".replace("-", "$-$")
+    num["UntiedTwoVerdict"] = verdict
+    fig_untied_2m(m.setup_plt(), figs, folder, ready)
+    print(f"untied at 2M: {len(ready)} seeds, Scorer - Untied {100 * gap:+.1f} [{100 * lo:+.1f}, {100 * hi:+.1f}] -> {verdict}")
+
+
+def fig_untied_2m(plt, folder: Path, run: Path, seeds) -> None:
+    """Untied to 2M; Scorer and Flat+Critic to 1M, where their runs end."""
+    def curve(seed_dirs, steps):
+        rows = []
+        for d in seed_dirs:
+            rows.append([np.mean([wins(d / f"evaluation_{st:09d}decisions.battles.jsonl", o, n=100).mean() for o in OPP])
+                         if (d / f"evaluation_{st:09d}decisions.battles.jsonl").exists() else np.nan for st in steps])
+        return np.nanmean(np.array(rows), axis=0)
+
+    colours = {**ra.COLOURS, "untied": "#7b3fa0"}
+    fig, ax = plt.subplots(figsize=(3.4, 2.3))
+    one, two = list(range(25_000, 1_000_001, 25_000)), list(range(25_000, 2_000_001, 25_000))
+    for n, label, dirs, steps in (("slot", "Scorer", [ROOT / m.RUNS["slot"] / f"seed_{s}" for s in SEEDS], one),
+                                  ("untied", "Untied", [run / f"seed_{s}" for s in seeds], two),
+                                  ("separate", "Flat+Critic", [ROOT / m.RUNS["separate"] / f"seed_{s}" for s in SEEDS], one)):
+        ax.plot([s / 1000 for s in steps], 100 * curve(dirs, steps), color=colours[n], label=label,
+                linestyle=(0, (1, 1)) if n == "untied" else "-")
+    ax.axvspan(1500, 2000, color=ra.GRID, alpha=0.5, linewidth=0)
+    ax.axvline(1000, color=ra.TEXT_2, linewidth=0.8, linestyle=(0, (2, 2)))
+    ax.text(1020, 74, "Scorer and Flat+Critic\nruns end at 1M", fontsize=6.5, color=ra.TEXT_2, va="top")
+    ax.set_xlabel("training decisions (thousands)")
+    ax.set_ylabel("greedy win rate (%)")
+    ax.set_ylim(20, 75)
+    ax.legend(frameon=False, loc="lower right")
+    fig.tight_layout(pad=0.2)
+    m.save(fig, folder, "fig_untied_2m")
 
 
 HEALING = {"synthesis", "roost", "slackoff"}
