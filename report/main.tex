@@ -1,0 +1,73 @@
+% CM32032 Coursework 1 -- report source.
+%
+% IMPORTANT: the coursework must use the PROVIDED LaTeX template, unmodified.
+% Copy the provided template's .sty file into this folder and replace the two
+% lines marked TEMPLATE below with the preamble lines from the provided
+% template (keep everything else). Everything after \begin{document} is
+% template-independent.
+%
+% Build: latexmk -pdf main.tex   (or pdflatex, bibtex, pdflatex, pdflatex)
+% Every number in the text comes from generated/numbers.tex, which
+% report/make_report_assets.py writes from the run folders.
+
+\documentclass{article}
+\usepackage[final]{neurips_2024}   % TEMPLATE: replace with the provided template's package line
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts,amsmath}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{caption}
+\captionsetup{font=small,skip=3pt}
+
+\input{generated/numbers}
+
+% Names of the four trained agents.
+\newcommand{\Flat}{\textsc{Flat}}
+\newcommand{\FlatCritic}{\textsc{Flat+Critic}}
+\newcommand{\Scorer}{\textsc{Scorer}}
+\newcommand{\ScorerTB}{\textsc{Scorer-TB}}
+\newcommand{\pts}{\,pts}
+
+\title{Score the Action, Not the Slot: Action-Scoring PPO\\for 3v3 Pok\'emon Battles}   % TEMPLATE: keep the provided template's title/author format
+
+\author{%
+  Group \textit{[number]}: \textit{[Member 1]}, \textit{[Member 2]}, \textit{[Member 3]}, \textit{[Member 4]}\\
+  University of Bath \\
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+We train PPO agents, implemented from scratch, for restricted three-versus-three Pok\'emon battles: a stochastic, partially observable game with simultaneous moves. We compare a conventional flat policy head, which gives every action index its own output, with an \emph{action scorer} that rates each move and switch from that action's own features using one shared network. In a controlled study (three seeds per condition, $10^6$ decisions each, 500 matched evaluation battles per opponent), the scorer reaches a 50\% win rate about ten times sooner. It finishes \numAbsDiffRqOneTB\ and \numAbsDiffRqOneH\ points ahead against the training opponent and a held-out opponent. A separate-critic ablation attributes most of the gain to the scorer, not to its separate value network. The best agent wins \numWinScorerTBTB\% and \numWinScorerTBH\% against two rule-based bots (random agent: \numBaseRandomTB\%), generalises to the unseen bot, and appears limited by team matchup and battle randomness rather than by its training opponents.
+\end{abstract}
+
+\input{sections/1_problem}
+\input{sections/2_background}
+\input{sections/3_method}
+\input{sections/4_results}
+\input{sections/5_discussion}
+\input{sections/6_future}
+\input{sections/7_personal}
+
+% ---------------------------------------------------------------------------
+% Not counted towards the seven pages: GenAI declaration, references, appendices.
+\input{sections/8_genai}
+
+{\small
+\bibliographystyle{plainnat}
+\bibliography{references}
+}
+
+\appendix
+\input{sections/appendix}
+
+\end{document}

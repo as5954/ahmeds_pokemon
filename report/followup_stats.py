@@ -328,6 +328,7 @@ def main() -> None:
             m.p100(v.mean()) for v in (before, after["quiet"], after["control"]))
         num["LowNoiseSeedsWord"] = {3: "three", 4: "four", 5: "five"}[len(done)]
 
+    untied_full(num, out, gen, figs, late)
     main_table(gen, late, control)
     move_order_table(gen, num, out)
     # the rule's own typebot-heuristic gap, beside the learners' gaps
@@ -349,6 +350,184 @@ def main() -> None:
     (gen / "followup.tex").write_text("\n".join(lines) + "\n", encoding="utf-8")
     (gen / "followup_stats.json").write_text(json.dumps(out, indent=1, default=float) + "\n", encoding="utf-8")
     print(f"wrote {len(lines)} numbers")
+
+
+# ---- Untied to 1M decisions (reports/untied_1m_guide.md, rules fixed before the runs) ----------
+LATE_STEPS = range(525_000, 1_000_001, 25_000)
+SHARE_BANDS = (0.25, 0.75)  # share kept: <= 25% sharing, 25-75% both, >= 75% direct path
+MOVE_TIED = 0.05            # a mean fall of 5 points or more: still tied to move slots
+
+
+def latest_run(prefix: str) -> Path | None:
+    """Newest run_scale folder for RUN_NAME=prefix (runs/experiments/<prefix>_<timestamp>)."""
+    folders = sorted(f for f in RUNS.glob(f"{prefix}_2*") if f.is_dir())
+    return folders[-1] if folders else None
+
+
+def share_verdict(lo: float, hi: float) -> str:
+    """The pre-registered reading; an interval crossing a band boundary is 'uncertain'."""
+    low, high = SHARE_BANDS
+    if lo >= high:
+        return "direct"
+    if hi <= low:
+        return "sharing"
+    if lo >= low and hi <= high:
+        return "both"
+    return "uncertain"
+
+
+def share_kept(x: dict, reps: int = 10_000) -> tuple[float, float, float]:
+    """(Untied - Flat+Critic) / (Scorer - Flat+Critic) with a 95% interval.
+
+    x[n]: [seed, pairing] win rates averaged over both opponents, on the same pairings.
+    Seeds are resampled within each condition and pairings jointly, as for every
+    other comparison in the report.
+    """
+    point = (x["untied"].mean() - x["separate"].mean()) / (x["slot"].mean() - x["separate"].mean())
+    pairs = x["slot"].shape[1]
+    samples = []
+    for _ in range(reps):
+        idx = pick(pairs, pairs)
+        f = {n: v[pick(len(v), len(v))][:, idx].mean() for n, v in x.items()}
+        samples.append((f["untied"] - f["separate"]) / (f["slot"] - f["separate"]))
+    lo, hi = ci(samples)
+    return float(point), float(lo), float(hi)
+
+
+def untied_full(num, out: dict, gen: Path, figs: Path, late: dict,
+                folder: Path | None = None, move_folder: Path | None = None,
+                label: str = "untied1m") -> None:
+    """Untied trained to 1M decisions, read with the rules fixed in reports/untied_1m_guide.md.
+
+    Main measure: greedy win rate averaged over all checkpoints after 500k decisions
+    (100 battles each) and over both opponents. Final policies (500 battles per
+    opponent) are reported beside it, and the move-order test if it has been run.
+    Writes the UntiedFull* macros, tab_untied_full.tex and fig_untied_full.pdf.
+    """
+    folder = folder or latest_run(label)
+    move_folder = move_folder or RUNS / f"move_order_{label}"
+    if folder is None:
+        print(f"untied at 1M: no runs/experiments/{label}_* folder yet, skipped")
+        return
+    ready = [s for s in SEEDS if (folder / f"seed_{s}/evaluation_final.battles.jsonl").exists()]
+    if len(ready) < 3:
+        print(f"untied at 1M: {len(ready)} seeds finished in {folder.name}, skipped")
+        return
+    if len(ready) < len(SEEDS):
+        print(f"untied at 1M: only seeds {ready} finished; numbers use those")
+
+    # main measure: late-checkpoint average, both opponents
+    untied_late = {o: np.array([checkpoint_cube(folder / f"seed_{s}", LATE_STEPS, o).mean(0) for s in ready]) for o in OPP}
+    both = {n: (late[n, "typebot"] + late[n, "heuristic"]) / 2 for n in ("separate", "slot", "shared")}
+    both["untied"] = (untied_late["typebot"] + untied_late["heuristic"]) / 2
+    share, lo, hi = share_kept({n: both[n] for n in ("untied", "separate", "slot")})
+    verdict = share_verdict(lo, hi)
+    res: dict = {"folder": str(folder), "seeds": ready,
+                 "late": {n: float(v.mean()) for n, v in both.items()},
+                 "late_per_seed": both["untied"].mean(1).tolist(),
+                 "share": [share, lo, hi], "verdict": verdict}
+
+    num["UntiedFullSeedsWord"] = {3: "three", 4: "four", 5: "five"}[len(ready)]
+    num["UntiedFullLate"] = m.p100(both["untied"].mean())
+    num["UntiedFullLateScorer"], num["UntiedFullLateFlatCritic"] = (m.p100(both[n].mean()) for n in ("slot", "separate"))
+    for o in OPP:
+        num[f"UntiedFullLate{m.OPP_MACRO[o]}"] = m.p100(untied_late[o].mean())
+    num["UntiedFullShare"] = f"{100 * share:.0f}"
+    num["UntiedFullShareCi"] = f"[{100 * lo:.0f}, {100 * hi:.0f}]".replace("-", "$-$")
+    num["UntiedFullVerdict"] = {
+        "direct": "the direct path explains the final lead; sharing mainly speeds up learning",
+        "both": "both the direct path and sharing matter for the final lead",
+        "sharing": "sharing one scorer explains the final lead",
+        "uncertain": "the result is uncertain: the interval crosses a band boundary",
+    }[verdict]
+    for tag, a, b in (("Gap", "slot", "untied"), ("Gain", "untied", "separate")):
+        d, (dlo, dhi) = both[a].mean() - both[b].mean(), m.hierarchical_bootstrap(both[a], both[b], rng)
+        num[f"UntiedFullLate{tag}"], num[f"UntiedFullLate{tag}Ci"] = m.signed(d), span(dlo, dhi)
+        res[f"late_{tag.lower()}"] = [float(d), dlo, dhi]
+
+    # final policies, 500 battles per opponent, same pairings as every final evaluation
+    fin = {o: np.array([wins(folder / f"seed_{s}/evaluation_final.battles.jsonl", o) for s in ready]) for o in OPP}
+    fboth = {n: (final(n, "typebot") + final(n, "heuristic")) / 2 for n in ("separate", "slot")}
+    fboth["untied"] = (fin["typebot"] + fin["heuristic"]) / 2
+    fshare, flo, fhi = share_kept(fboth)
+    fverdict = share_verdict(flo, fhi)
+    res.update(final={n: float(v.mean()) for n, v in fboth.items()}, final_share=[fshare, flo, fhi],
+               final_verdict=fverdict, views_agree=fverdict == verdict)
+    for o in OPP:
+        num[f"UntiedFullFinal{m.OPP_MACRO[o]}"] = m.p100(fin[o].mean())
+    num["UntiedFullFinal"] = m.p100(fboth["untied"].mean())
+    num["UntiedFullFinalShare"] = f"{100 * fshare:.0f}"
+    num["UntiedFullFinalShareCi"] = f"[{100 * flo:.0f}, {100 * fhi:.0f}]".replace("-", "$-$")
+    num["UntiedFullViewsAgree"] = "agree" if fverdict == verdict else "disagree"
+
+    # move-order test on the 1M policies, if run (experiments/run_move_order_test.py)
+    moved = [move_folder / f"{label}_seed{s}.battles.jsonl" for s in ready]
+    if all(p.exists() for p in moved):
+        changes = {}
+        for o in OPP:
+            a = fin[o]
+            b = np.array([wins(p, o) for p in moved])
+            mlo, mhi = m.paired_bootstrap(b, a, rng)
+            changes[o] = [float(b.mean() - a.mean()), mlo, mhi]
+            t = m.OPP_MACRO[o]
+            num[f"UntiedFullMove{t}"], num[f"UntiedFullMoveCi{t}"] = m.signed(b.mean() - a.mean()), span(mlo, mhi)
+        fall = -np.mean([changes[o][0] for o in OPP])
+        res["move_order"] = {**changes, "mean_fall": float(fall), "still_tied": bool(fall >= MOVE_TIED)}
+        num["UntiedFullMoveFall"] = m.p100(fall)
+        num["UntiedFullMoveTied"] = "still tied to move slots" if fall >= MOVE_TIED else "no longer tied to move slots"
+    else:
+        print(f"untied at 1M: move-order results not found in {move_folder}, skipped that part")
+    out["untied_full"] = res
+
+    rows = []
+    for n, label_tex in (("separate", r"\FlatCritic"), ("untied", r"\Untied"), ("slot", r"\Scorer")):
+        if n == "untied":
+            cells = [m.p100(untied_late[o].mean()) for o in OPP] + [m.p100(fin[o].mean()) for o in OPP]
+        else:
+            cells = [m.p100(late[n, o].mean()) for o in OPP] + [m.p100(final(n, o).mean()) for o in OPP]
+        rows.append(f"{label_tex} & " + " & ".join(cells) + r" \\")
+    share_row = (f"Share of the lead kept & \\multicolumn{{2}}{{c}}{{{100 * share:.0f}\\% [{100 * lo:.0f}, {100 * hi:.0f}]}} & "
+                 f"\\multicolumn{{2}}{{c}}{{{100 * fshare:.0f}\\% [{100 * flo:.0f}, {100 * fhi:.0f}]}} \\\\").replace("-", "$-$")
+    (gen / "tab_untied_full.tex").write_text("\n".join([
+        "% Generated by report/followup_stats.py -- do not edit.",
+        r"\begin{tabular}{@{}lcccc@{}}", r"\toprule",
+        r" & \multicolumn{2}{c}{after 500k (checkpoints)} & \multicolumn{2}{c}{final policy (500 battles)} \\",
+        r"\cmidrule(lr){2-3}\cmidrule(lr){4-5}",
+        r"Agent & typebot & heuristic & typebot & heuristic \\", r"\midrule",
+        *rows, r"\midrule", share_row, r"\bottomrule", r"\end{tabular}"]) + "\n", encoding="utf-8")
+    fig_untied_full(m.setup_plt(), figs, folder, ready)
+    print(f"untied at 1M: {len(ready)} seeds, share kept {100 * share:.0f}% [{100 * lo:.0f}, {100 * hi:.0f}] -> {verdict}")
+
+
+def fig_untied_full(plt, folder: Path, run: Path, seeds) -> None:
+    """Learning curves to 1M: Scorer, Untied and Flat+Critic, mean over seeds and both opponents."""
+    steps = list(range(25_000, 1_000_001, 25_000))
+
+    def curve(seed_dirs):
+        rows = []
+        for d in seed_dirs:
+            per = []
+            for st in steps:
+                p = d / f"evaluation_{st:09d}decisions.battles.jsonl"
+                per.append(np.mean([wins(p, o, n=100).mean() for o in OPP]) if p.exists() else np.nan)
+            rows.append(per)
+        return np.nanmean(np.array(rows), axis=0)
+
+    colours = {**ra.COLOURS, "untied": "#7b3fa0"}
+    fig, ax = plt.subplots(figsize=(3.4, 2.3))
+    for n, label, dirs in (("slot", "Scorer", [ROOT / m.RUNS["slot"] / f"seed_{s}" for s in SEEDS]),
+                           ("untied", "Untied", [run / f"seed_{s}" for s in seeds]),
+                           ("separate", "Flat+Critic", [ROOT / m.RUNS["separate"] / f"seed_{s}" for s in SEEDS])):
+        ax.plot([s / 1000 for s in steps], 100 * curve(dirs), color=colours[n], label=label,
+                linestyle=(0, (1, 1)) if n == "untied" else "-")
+    ax.axvspan(500, 1000, color=ra.GRID, alpha=0.5, linewidth=0)
+    ax.text(750, 71, "late average (after 500k)", ha="center", fontsize=7, color=ra.TEXT_2)
+    ax.set_xlabel("training decisions (thousands)")
+    ax.set_ylabel("greedy win rate (%)")
+    ax.set_ylim(20, 75)
+    ax.legend(frameon=False, loc="lower right")
+    fig.tight_layout(pad=0.2)
+    m.save(fig, folder, "fig_untied_full")
 
 
 HEALING = {"synthesis", "roost", "slackoff"}

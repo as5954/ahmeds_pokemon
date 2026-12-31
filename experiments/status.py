@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / "runs" / "experiments"
-DEFAULT_PREFIXES = ("v1", "shared", "separate", "slot", "slot_typebot")
+DEFAULT_PREFIXES = ("v1", "shared", "separate", "slot", "slot_typebot", "untied1m", "deepflat1m")
 
 
 def latest_run(prefix: str) -> Path | None:
