@@ -592,7 +592,31 @@ def untied_2m(num, out: dict, gen: Path, figs: Path, late: dict, folder: Path | 
     ufin = (fin["typebot"] + fin["heuristic"]) / 2
     sfin = (final("slot", "typebot") + final("slot", "heuristic")) / 2
     fgap, (flo, fhi) = sfin.mean() - ufin.mean(), m.hierarchical_bootstrap(sfin, ufin, rng)
-    out["untied_2m"] = {"folder": str(folder), "seeds": ready, "late": float(untied.mean()),
+    # Move-order test on the 2M policies, if run. Same rule as at 1M (a mean fall of
+    # 5 points or more: still tied), plus the change in the fall since 1M on the
+    # same seeds and pairings (exploratory; reports/untied_2m_plan.md).
+    move2 = [RUNS / "move_order_untied2m" / f"untied2m_seed{s}.battles.jsonl" for s in ready]
+    move1 = [RUNS / "move_order_untied1m" / f"untied1m_seed{s}.battles.jsonl" for s in ready]
+    one = latest_run("untied1m")
+    move_res = None
+    if one is not None and all(p.exists() for p in move2 + move1):
+        fall2 = np.mean([fin[o] - np.array([wins(p, o) for p in move2]) for o in OPP], axis=0)
+        fin1 = {o: np.array([wins(one / f"seed_{s}/evaluation_final.battles.jsonl", o) for s in ready]) for o in OPP}
+        fall1 = np.mean([fin1[o] - np.array([wins(p, o) for p in move1]) for o in OPP], axis=0)
+        clo, chi = m.paired_bootstrap(fall2, fall1, rng)
+        change = float(fall2.mean() - fall1.mean())
+        trend = "less tied than at 1M" if chi < 0 else "more tied than at 1M" if clo > 0 else "no clear change since 1M"
+        move_res = {"fall_2m": float(fall2.mean()), "fall_1m": float(fall1.mean()),
+                    "change": [change, clo, chi], "still_tied": bool(fall2.mean() >= MOVE_TIED), "trend": trend}
+        num["UntiedTwoMoveFall"], num["UntiedTwoMoveFallOne"] = m.p100(fall2.mean()), m.p100(fall1.mean())
+        num["UntiedTwoMoveChange"], num["UntiedTwoMoveChangeCi"] = m.signed(change), span(clo, chi)
+        num["UntiedTwoMoveTied"] = "still tied to move slots" if fall2.mean() >= MOVE_TIED else "no longer tied to move slots"
+        num["UntiedTwoMoveTrend"] = trend
+        print(f"untied at 2M: move-order fall {100 * fall2.mean():.1f} (1M: {100 * fall1.mean():.1f}), "
+              f"change {100 * change:+.1f} [{100 * clo:+.1f}, {100 * chi:+.1f}] -> {trend}")
+    else:
+        print("untied at 2M: move-order results for 2M (or 1M) not found, skipped that part")
+    out["untied_2m"] = {"folder": str(folder), "seeds": ready, "late": float(untied.mean()), "move_order": move_res,
                         "late_per_seed": untied.mean(1).tolist(), "gap": [float(gap), lo, hi], "verdict": verdict,
                         "slope_per_100k": slopes, "final": float(ufin.mean()), "final_gap": [float(fgap), flo, fhi]}
     num["UntiedTwoSeedsWord"] = {3: "three", 4: "four", 5: "five"}[len(ready)]

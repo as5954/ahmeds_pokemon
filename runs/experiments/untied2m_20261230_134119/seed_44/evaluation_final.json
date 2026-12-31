@@ -1,0 +1,192 @@
+{
+  "weights": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/untied2m_20261230_134119/seed_44/policy.pt",
+  "seed": 2027,
+  "opponent_rng_seed": 11400714819323198462,
+  "seeds": {
+    "team_selection": 2027,
+    "sampled_action_base": 2027,
+    "python_opponent_rng": 11400714819323198462,
+    "showdown_rng_controlled": false
+  },
+  "opponents": [
+    "typebot",
+    "heuristic"
+  ],
+  "max_concurrent_battles": 4,
+  "move_order_shuffle": null,
+  "results": {
+    "typebot": [
+      {
+        "mode": "greedy",
+        "battles": 500,
+        "wins": 290,
+        "ties": 0,
+        "win_rate": 0.58,
+        "wilson_95": [
+          0.5362894568035539,
+          0.6224906487225976
+        ],
+        "decisions_per_battle": 12.28,
+        "wait_steps": 849,
+        "cap_forfeits": 0,
+        "status_setup_move_counts": {
+          "calmmind": 28,
+          "protect": 42,
+          "roost": 256,
+          "slackoff": 18,
+          "spore": 68,
+          "swordsdance": 183,
+          "synthesis": 409,
+          "thunderwave": 24,
+          "willowisp": 98
+        },
+        "concurrent_battles": 4,
+        "elapsed_seconds": 146.19
+      },
+      {
+        "mode": "sampled",
+        "battles": 500,
+        "wins": 273,
+        "ties": 0,
+        "win_rate": 0.546,
+        "wilson_95": [
+          0.502174287351395,
+          0.5891242733261424
+        ],
+        "decisions_per_battle": 12.494,
+        "wait_steps": 829,
+        "cap_forfeits": 0,
+        "status_setup_move_counts": {
+          "calmmind": 36,
+          "protect": 44,
+          "roost": 246,
+          "slackoff": 26,
+          "spore": 69,
+          "swordsdance": 178,
+          "synthesis": 392,
+          "thunderwave": 34,
+          "willowisp": 133
+        },
+        "concurrent_battles": 4,
+        "elapsed_seconds": 134.71
+      },
+      {
+        "mode": "first_move",
+        "battles": 500,
+        "wins": 121,
+        "ties": 0,
+        "win_rate": 0.242,
+        "wilson_95": [
+          0.20651780855112864,
+          0.28141635112703234
+        ],
+        "decisions_per_battle": 10.094,
+        "wait_steps": 669,
+        "cap_forfeits": 0,
+        "status_setup_move_counts": {},
+        "concurrent_battles": 4,
+        "elapsed_seconds": 84.11
+      }
+    ],
+    "heuristic": [
+      {
+        "mode": "greedy",
+        "battles": 500,
+        "wins": 290,
+        "ties": 0,
+        "win_rate": 0.58,
+        "wilson_95": [
+          0.5362894568035539,
+          0.6224906487225976
+        ],
+        "decisions_per_battle": 12.184,
+        "wait_steps": 866,
+        "cap_forfeits": 0,
+        "status_setup_move_counts": {
+          "calmmind": 21,
+          "protect": 72,
+          "roost": 242,
+          "slackoff": 20,
+          "spore": 66,
+          "swordsdance": 179,
+          "synthesis": 428,
+          "thunderwave": 25,
+          "willowisp": 77
+        },
+        "concurrent_battles": 4,
+        "elapsed_seconds": 137.8
+      },
+      {
+        "mode": "sampled",
+        "battles": 500,
+        "wins": 276,
+        "ties": 0,
+        "win_rate": 0.552,
+        "wilson_95": [
+          0.508179738010616,
+          0.5950273305813826
+        ],
+        "decisions_per_battle": 11.934,
+        "wait_steps": 859,
+        "cap_forfeits": 0,
+        "status_setup_move_counts": {
+          "calmmind": 28,
+          "protect": 54,
+          "roost": 232,
+          "slackoff": 16,
+          "spore": 52,
+          "swordsdance": 181,
+          "synthesis": 359,
+          "thunderwave": 29,
+          "willowisp": 129
+        },
+        "concurrent_battles": 4,
+        "elapsed_seconds": 136.0
+      },
+      {
+        "mode": "first_move",
+        "battles": 500,
+        "wins": 131,
+        "ties": 0,
+        "win_rate": 0.262,
+        "wilson_95": [
+          0.22537626941723765,
+          0.30225291664246134
+        ],
+        "decisions_per_battle": 9.966,
+        "wait_steps": 733,
+        "cap_forfeits": 0,
+        "status_setup_move_counts": {},
+        "concurrent_battles": 4,
+        "elapsed_seconds": 98.58
+      }
+    ]
+  },
+  "battle_records": {
+    "schema_version": 1,
+    "path": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/untied2m_20261230_134119/seed_44/evaluation_final.battles.jsonl",
+    "records": 3000,
+    "team_pair_id_format": "<seed>:<zero-padded-pair-index>"
+  },
+  "provenance": {
+    "project_commit": null,
+    "project_working_tree_dirty": null,
+    "showdown_commit": null,
+    "evaluation_fingerprint": "ee6567622e6f022f03e9f865a875e2231635b2f454a65895d39087165006313c",
+    "poke_env": "0.16.1"
+  },
+  "first_move_baselines": {
+    "cache": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/untied2m_20261230_134119/agent_mode_baselines.json",
+    "computed": [],
+    "reused": [
+      "typebot",
+      "heuristic"
+    ]
+  },
+  "scripted_agent_baselines": {
+    "computed": [],
+    "reused": []
+  },
+  "note": "Team selection is seeded and matched across modes. Python opponent randomness is reseeded identically for each mode; concurrent battle scheduling can affect its draw order. Showdown battle randomness is not guaranteed to be controlled by this seed.",
+  "feature_greedy_tera_legal_turns": {}
+}

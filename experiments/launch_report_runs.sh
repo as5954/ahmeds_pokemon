@@ -10,6 +10,7 @@
 #     bash experiments/launch_report_runs.sh untied1m_resume       # continue it after a stop
 #     bash experiments/launch_report_runs.sh move_order_untied1m   # its move-order test, after training
 #     bash experiments/launch_report_runs.sh untied2m       # continue Untied to 2M in a copy (also resumes it)
+#     bash experiments/launch_report_runs.sh move_order_untied2m   # move-order test on the 2M policies
 #     bash experiments/launch_report_runs.sh all            # everything above at once
 #     bash experiments/launch_report_runs.sh separate slot_typebot   # any list of groups
 #     DRY_RUN=1 bash experiments/launch_report_runs.sh all  # show what would start
@@ -62,7 +63,7 @@ for group in "$@"; do
         all) sessions+=(baselines separate slot_typebot shared44 slot44 v1) ;;
         seed44) sessions+=(shared44 slot44) ;;
         extra_seeds) sessions+=(shared4546 separate4546 slot4546 typebot4546) ;;
-        untied1m|untied1m_resume|move_order_untied1m|untied2m) sessions+=("$group") ;;
+        untied1m|untied1m_resume|move_order_untied1m|untied2m|move_order_untied2m) sessions+=("$group") ;;
         baselines|separate|slot_typebot|shared44|slot44|v1|move_order|shared4546|separate4546|slot4546|typebot4546) sessions+=("$group") ;;
         *) echo "Unknown group: $group" >&2; usage ;;
     esac
@@ -90,6 +91,7 @@ command_for() {
         untied1m) echo "RUN_NAME=untied1m NICE=$NICE bash experiments/cluster_run.sh --architecture untied --seeds 42 43 44 45 46 --full-eval-seeds 42 43 44 45 46 $TRAIN --servers 8 --base-port 9400 $FINISH" ;;
         untied1m_resume) echo "NICE=$NICE bash experiments/cluster_run.sh --architecture untied --seeds 42 43 44 45 46 --full-eval-seeds 42 43 44 45 46 $TRAIN --servers 8 --base-port 9400 --output $UNTIED_RUN --resume $FINISH" ;;
         move_order_untied1m) echo "nice -n $NICE python -u experiments/run_move_order_test.py --launch-showdown --servers 4 --base-port 8900 --run untied1m=$UNTIED_RUN --output runs/experiments/move_order_untied1m" ;;
+        move_order_untied2m) echo "nice -n $NICE python -u experiments/run_move_order_test.py --launch-showdown --servers 4 --base-port 8900 --run untied2m=$UNTIED2M_RUN --output runs/experiments/move_order_untied2m" ;;
         untied2m) echo "{ [ -d $UNTIED2M_RUN ] || { echo 'Copying $UNTIED_RUN to $UNTIED2M_RUN'; cp -a $UNTIED_RUN $UNTIED2M_RUN; }; } && NICE=$NICE bash experiments/cluster_run.sh --architecture untied --seeds 42 43 44 45 46 --full-eval-seeds 42 43 44 45 46 --total-decisions 2000000 --checkpoint-decisions 25000 --max-concurrent-battles 4 --servers 8 --base-port 9400 --output $UNTIED2M_RUN --resume $FINISH" ;;
         v1) echo "RUN_NAME=v1 NICE=$NICE bash experiments/cluster_run.sh --architecture shared --reward legacy --legacy-features --seeds 42 43 --full-eval-seeds 42 43 $TRAIN --servers 4 --base-port 8800 $FINISH" ;;
     esac
@@ -116,6 +118,22 @@ for session in "${sessions[@]}"; do
                 echo "(Only if that folder is a failed start with no training: NEW_UNTIED_RUN=1.)" >&2
                 problems=1
             fi ;;
+        move_order_untied2m)
+            # Only once every seed has finished at 2M: before that, the copy still holds
+            # the 1M policy.pt and evaluation_final.json, which would be tested instead.
+            [ -n "$UNTIED2M_RUN" ] && [ -d "$UNTIED2M_RUN" ] || { echo "No untied2m folder found (set UNTIED2M_RUN)." >&2; problems=1; }
+            if [ -d "$UNTIED2M_RUN" ] && ! python3 - "$UNTIED2M_RUN" <<'PY'
+import json, sys
+from pathlib import Path
+run = Path(sys.argv[1]); last = {}
+for line in (run / "experiment_log.jsonl").read_text().splitlines() if (run / "experiment_log.jsonl").exists() else []:
+    if line.strip():
+        r = json.loads(line); last[r["seed"]] = r
+seeds = [int(d.name[5:]) for d in run.glob("seed_*")]
+ok = seeds and all(last.get(s, {}).get("status") == "completed" and (last[s].get("decisions") or 0) >= 2_000_000 for s in seeds)
+sys.exit(0 if ok else 1)
+PY
+            then echo "$UNTIED2M_RUN has not finished every seed at 2M yet; wait for its email." >&2; problems=1; fi ;;
         untied1m_resume|move_order_untied1m|untied2m)
             [ -n "$UNTIED_RUN" ] && [ -d "$UNTIED_RUN" ] || { echo "No runs/experiments/untied1m_* folder found (set UNTIED_RUN)." >&2; problems=1; } ;;
     esac

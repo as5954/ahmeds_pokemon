@@ -55,6 +55,26 @@ condition, and the 100 checkpoint pairings).
 - Untied's slope over 1.5M–2M, to say whether it has levelled off by 2M;
 - per-opponent numbers.
 
+## Move-order test on the 2M policies (added 1 January, before it was run)
+
+Same test as at 1M: each Pokémon's moves are shuffled (shuffle seed 7) and the final
+policies play the same 500 pairings per opponent.
+
+- **Same rule as at 1M:** a mean fall of 5 points or more means "still tied to move slots".
+  At 1M the fall was 16.9 points.
+- **Change since 1M** (exploratory): the 2M fall minus the 1M fall, on the same seeds and
+  pairings, with a paired 95% bootstrap interval.
+
+| Interval for the change | Reading |
+|---|---|
+| Entirely below 0 | Less tied than at 1M: the five slot scorers are becoming more alike with training |
+| Includes 0 | No clear change since 1M |
+| Entirely above 0 | More tied than at 1M |
+
+Run it with `bash experiments/launch_report_runs.sh move_order_untied2m`, only after every
+seed has finished at 2M. The launcher refuses before that, because until then the copied
+folder still holds the 1M `policy.pt`, and those would be tested instead.
+
 ## Analysis
 
 `report/followup_stats.py` has a section `untied_2m` that applies exactly this rule. It
