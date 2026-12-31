@@ -648,8 +648,11 @@ def fig_untied_2m(plt, folder: Path, run: Path, seeds) -> None:
     for n, label, dirs, steps in (("slot", "Scorer", [ROOT / m.RUNS["slot"] / f"seed_{s}" for s in SEEDS], one),
                                   ("untied", "Untied", [run / f"seed_{s}" for s in seeds], two),
                                   ("separate", "Flat+Critic", [ROOT / m.RUNS["separate"] / f"seed_{s}" for s in SEEDS], one)):
-        ax.plot([s / 1000 for s in steps], 100 * curve(dirs, steps), color=colours[n], label=label,
+        y = 100 * curve(dirs, steps)
+        ax.plot([s / 1000 for s in steps], y, color=colours[n], label=label,
                 linestyle=(0, (1, 1)) if n == "untied" else "-")
+        if n == "slot":  # Scorer's plateau (mean after 500k), what Untied at 2M is compared with
+            ax.hlines(np.mean(y[20:]), 1000, 2000, color=colours[n], linewidth=1, linestyle=(0, (4, 2)), alpha=0.7)
     ax.axvspan(1500, 2000, color=ra.GRID, alpha=0.5, linewidth=0)
     ax.axvline(1000, color=ra.TEXT_2, linewidth=0.8, linestyle=(0, (2, 2)))
     ax.text(1020, 74, "Scorer and Flat+Critic\nruns end at 1M", fontsize=6.5, color=ra.TEXT_2, va="top")

@@ -645,9 +645,9 @@
   "untrained_separate_typebot": 0.12666666666666668,
   "untrained_separate_heuristic": 0.09999999999999999,
   "untrained_slot_typebot": 0.09000000000000001,
-  "untrained_slot_heuristic": 0.09666666666666666,
+  "untrained_slot_heuristic": 0.09666666666666668,
   "untrained_slot_typebot_typebot": 0.09000000000000001,
-  "untrained_slot_typebot_heuristic": 0.09666666666666666
+  "untrained_slot_typebot_heuristic": 0.09666666666666668
  },
  "difficulty": {
   "typebot": {

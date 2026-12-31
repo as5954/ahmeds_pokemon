@@ -160,6 +160,13 @@ One checkpoint evaluation is missing (\Scorer, seed 45, 700k decisions) and is l
   \label{fig:trainopp}
 \end{figure}
 
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.6\linewidth]{figures/fig_untied_2m.pdf}
+  \caption{\Untied\ trained to $2\times10^6$ decisions, with \Scorer\ and \FlatCritic\ to $10^6$ (greedy win rate, mean of five seeds and both bots). The dashed line carries \Scorer's plateau (mean after 500k) forward; the shaded window is the one compared.}
+  \label{fig:untied2m}
+\end{figure}
+
 \clearpage
 \section{Follow-up studies and reproduction}
 \label{app:repro}
@@ -178,6 +185,12 @@ One checkpoint evaluation is missing (\Scorer, seed 45, 700k decisions) and is l
     \Untied & Share of the early \Scorer$-$\FlatCritic\ gap that \Untied\ keeps: $\ge75\%$ the direct path explains it, 25--75\% both matter, $\le25\%$ sharing explains it & \numUntiedShare\% \numUntiedShareCi: both matter \\
     \addlinespace
     \Untied, move order & Mean fall of 5 points or more: its scorers have specialised to slots & \numUntiedMoveTB\ and \numUntiedMoveH: specialised \\
+    \addlinespace
+    \Untied, $10^6$ & Same share rule, on the late average after 500k & \numUntiedFullShare\% \numUntiedFullShareCi: uncertain \\
+    \addlinespace
+    \Untied, $2\times10^6$ (exploratory) & \Scorer$-$\Untied\ over the last 500k against \Scorer's late average: interval above zero, still behind; containing zero and within 2 points, caught up & \numUntiedTwoGap\ \numUntiedTwoGapCi: still behind \\
+    \addlinespace
+    \Untied, move order at $10^6$ and $2\times10^6$ & Same 5-point rule & Falls of \numUntiedFullMoveFall\ and \numUntiedTwoMoveFall: still tied \\
     \addlinespace
     \Deep\ (added after reading \Untied) & \Deep$-$\FlatCritic\ of 3 points or more with an interval above zero: depth explains that part, and the direct path only gets \Untied$-$\Deep. Otherwise depth does not explain the gain & \numDepthGain\ \numDepthGainCi: depth does not explain it \\
     \addlinespace

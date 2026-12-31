@@ -1,0 +1,15 @@
+{
+  "started": "2026-12-31T21:29:29.317791+00:00",
+  "project_commit": null,
+  "runs": {
+    "untied2m": "/mnt/vurm/homes/homes/spf35/ahmed_pokemon/runs/experiments/untied2m_20261230_134119"
+  },
+  "eval_seed": 2027,
+  "shuffle_seed": 7,
+  "battles": 500,
+  "opponents": [
+    "typebot",
+    "heuristic"
+  ],
+  "max_concurrent_battles": 10
+}
